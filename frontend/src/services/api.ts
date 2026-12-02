@@ -1,8 +1,12 @@
 import axios from 'axios'
 
-export const ACCESS_TOKEN_STORAGE_KEY = 'odk_access_token'
-export const REFRESH_TOKEN_STORAGE_KEY = 'odk_refresh_token'
-export const AUTH_USER_STORAGE_KEY = 'odk_auth_user'
+import { ACCESS_TOKEN_STORAGE_KEY, clearStoredAuth } from './sessionStorage'
+
+export {
+  ACCESS_TOKEN_STORAGE_KEY,
+  REFRESH_TOKEN_STORAGE_KEY,
+  AUTH_USER_STORAGE_KEY,
+} from './sessionStorage'
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8080/api',
@@ -25,9 +29,7 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY)
-      localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY)
-      localStorage.removeItem(AUTH_USER_STORAGE_KEY)
+      clearStoredAuth()
 
       if (window.location.pathname !== '/login') {
         const redirect =
