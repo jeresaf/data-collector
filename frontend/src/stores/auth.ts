@@ -73,6 +73,10 @@ export const useAuthStore = defineStore('auth', () => {
     () => user.value?.fullName || user.value?.username || '',
   )
 
+  function storeUser(currentUser: AuthUser): void {
+    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(currentUser))
+  }
+
   function persistSession(response: LoginResponse): void {
     const normalizedUser = normalizeUser(response.userInfo)
 
@@ -82,7 +86,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, response.accessToken)
     localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, response.refreshToken)
-    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(normalizedUser))
+    storeUser(normalizedUser)
   }
 
   function clearSession(): void {
@@ -122,7 +126,7 @@ export const useAuthStore = defineStore('auth', () => {
     const currentUser = normalizeUser(response.data)
 
     user.value = currentUser
-    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(currentUser))
+    storeUser(currentUser)
 
     return currentUser
   }
