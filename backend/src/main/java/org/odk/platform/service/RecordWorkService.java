@@ -532,11 +532,11 @@ public class RecordWorkService {
                     item.mime() == null || !item.mime().matches("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+") ||
                     item.bytes() == null || item.bytes() < 1 || item.bytes() > 1_500_000 ||
                     item.sha256() == null || !item.sha256().matches("[0-9a-f]{64}") ||
-                    !"local".equals(item.driver()) || !child.getId().equals(item.answerSubmission()) ||
+                    !"local".equals(item.driver()) || !childId.equals(item.answerSubmission()) ||
                     !item.filename().equals(item.answerValue())) throw completionConflict();
             total += item.bytes();
             if (total > 12L * 1024 * 1024) throw completionConflict();
-            verifyCompletionMedia(child.getId(), item);
+            verifyCompletionMedia(childId, item);
             result.add(new CompletionMedia(item.filename(), item.mime(), item.bytes(), item.sha256()));
         }
         result.sort(Comparator.comparing(CompletionMedia::filename));
