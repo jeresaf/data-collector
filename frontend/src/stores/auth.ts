@@ -1,10 +1,14 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import api, {
+import api from '@/services/api'
+import {
   ACCESS_TOKEN_STORAGE_KEY,
   AUTH_USER_STORAGE_KEY,
   REFRESH_TOKEN_STORAGE_KEY,
-} from '@/services/api'
+  clearStoredAuth,
+} from '@/services/sessionStorage'
+
+export { clearStoredAuth } from '@/services/sessionStorage'
 
 export interface AuthUser {
   id: string
@@ -49,12 +53,6 @@ export function getStoredAuthUser(): AuthUser | null {
 
 export function hasStoredAccessToken(): boolean {
   return Boolean(localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY))
-}
-
-export function clearStoredAuth(): void {
-  localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY)
-  localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY)
-  localStorage.removeItem(AUTH_USER_STORAGE_KEY)
 }
 
 export const useAuthStore = defineStore('auth', () => {
