@@ -501,6 +501,13 @@ public class RecordWorkService {
         }
         byte[] xml = child.getXmlContent().getBytes(StandardCharsets.UTF_8);
         if (xml.length > 8 * 1024 * 1024) throw completionConflict();
+        List<CompletionMedia> media = verifiedCompletionMedia(child.getId(), xml.length);
+        return new CompletionEvidence(workId, source.getId(), source.getInstanceId(),
+                work.targetFormVersionId(), child.getForm().getId(), work.visitKey(),
+                child.getId(), child.getInstanceId(), xml.length, digest(xml), media);
+    }
+
+    private List<CompletionMedia> verifiedCompletionMedia(UUID childId, int xmlBytes) {
         // Bounded query before allocating entity collections; no raw bytes,
         // answer values, file paths or credentials are returned.
         var media = jdbc.query("""
@@ -514,11 +521,11 @@ public class RecordWorkService {
                     rs.getString("content_type"), rs.getObject("file_size", Long.class),
                     rs.getString("content_hash"), rs.getString("storage_path"),
                     rs.getString("storage_driver"), rs.getObject("answer_submission", UUID.class),
-                    rs.getString("answer_value")), child.getId());
+                    rs.getString("answer_value")), childId);
         if (media.size() > 64) throw completionConflict();
         var names = new HashSet<String>();
         var result = new ArrayList<CompletionMedia>();
-        long total = xml.length;
+        long total = xmlBytes;
         for (var item : media) {
             if (item.filename() == null || !item.filename().matches("[A-Za-z0-9._-]{1,255}") ||
                     item.filename().contains("..") || !names.add(item.filename()) ||
@@ -533,9 +540,7 @@ public class RecordWorkService {
             result.add(new CompletionMedia(item.filename(), item.mime(), item.bytes(), item.sha256()));
         }
         result.sort(Comparator.comparing(CompletionMedia::filename));
-        return new CompletionEvidence(workId, source.getId(), source.getInstanceId(),
-                work.targetFormVersionId(), child.getForm().getId(), work.visitKey(),
-                child.getId(), child.getInstanceId(), xml.length, digest(xml), List.copyOf(result));
+        return List.copyOf(result);
     }
 
     private record StoredCompletionMedia(String filename, String mime, Long bytes, String sha256,
