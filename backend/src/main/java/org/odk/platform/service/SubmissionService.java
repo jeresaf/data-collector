@@ -1,6 +1,7 @@
 package org.odk.platform.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.javarosa.core.model.FormDef;
@@ -26,6 +27,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class SubmissionService {
+
+    private static final ObjectMapper ANSWER_MAPPER = new ObjectMapper();
 
     private final SubmissionRepository submissionRepository;
     private final SubmissionProcessingService processingService;
@@ -130,12 +133,7 @@ public class SubmissionService {
         Submission submission = submissionRepository.findById(submissionId)
             .orElseThrow(() -> new IllegalArgumentException("Submission not found: " + submissionId));
         
-        submission.setStatus(status);
-        submission.setReviewedAt(Instant.now());
-        submission.setReviewNotes(reviewNotes);
-        // submission.setReviewedBy(userRepository.getReferenceById(reviewedById));
-        
-        return submissionRepository.save(submission);
+        return saveReviewStatus(submission, status, reviewNotes);
     }
 
     /**
@@ -173,12 +171,11 @@ public class SubmissionService {
         
         // Parse the JSON content and flatten
         try {
-            JsonNode jsonContent = new com.fasterxml.jackson.databind.ObjectMapper().readTree(submission.getJsonContent());
-            Map<String, Object> flattened = processingService.flattenAnswers(jsonContent);
-            return new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(flattened);
+            Map<String, Object> flattened = flattenSubmissionAnswers(submission);
+            return ANSWER_MAPPER.valueToTree(flattened);
         } catch (Exception e) {
             log.error("Failed to flatten answers for submission: {}", submissionId, e);
-            return new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+            return ANSWER_MAPPER.createObjectNode();
         }
     }
 
@@ -231,13 +228,14 @@ public class SubmissionService {
     @Transactional
     public Optional<Submission> updateStatus(UUID submissionId, String status, String reviewNotes) {
         return submissionRepository.findById(submissionId)
-                .map(submission -> {
-                    submission.setStatus(status);
-                    submission.setReviewedAt(Instant.now());
-                    submission.setReviewNotes(reviewNotes);
-                    // submission.setReviewedBy(currentUserService.getCurrentUser());
-                    return submissionRepository.save(submission);
-                });
+                .map(submission -> saveReviewStatus(submission, status, reviewNotes));
+    }
+
+    private Submission saveReviewStatus(Submission submission, String status, String reviewNotes) {
+        submission.setStatus(status);
+        submission.setReviewedAt(Instant.now());
+        submission.setReviewNotes(reviewNotes);
+        return submissionRepository.save(submission);
     }
 
     /**
@@ -247,13 +245,15 @@ public class SubmissionService {
         return submissionRepository.findById(submissionId)
                 .map(submission -> {
                     try {
-                        JsonNode jsonContent = new com.fasterxml.jackson.databind.ObjectMapper()
-                                .readTree(submission.getJsonContent());
-                        return processingService.flattenAnswers(jsonContent);
+                        return flattenSubmissionAnswers(submission);
                     } catch (Exception e) {
                         log.error("Failed to flatten answers for submission: {}", submissionId, e);
                         return Map.of();
                     }
                 });
+    }
+    private Map<String, Object> flattenSubmissionAnswers(Submission submission) throws com.fasterxml.jackson.core.JsonProcessingException {
+        JsonNode jsonContent = ANSWER_MAPPER.readTree(submission.getJsonContent());
+        return processingService.flattenAnswers(jsonContent);
     }
 }
