@@ -19,6 +19,15 @@ import java.util.UUID;
 @Repository
 public interface SubmissionRepository extends JpaRepository<Submission, UUID> {
 
+    // Keep list and count predicates identical across both database engines.
+    String SUBMISSION_FILTERS = "WHERE (:projectId IS NULL OR f.project.id = :projectId) " +
+           "AND (:formId IS NULL OR f.id = :formId) " +
+           "AND (:formVersionId IS NULL OR fv.id = :formVersionId) " +
+           "AND (:status IS NULL OR s.status = :status) " +
+           "AND (:submittedById IS NULL OR sb.id = :submittedById) " +
+           "AND s.submittedAt >= COALESCE(:dateFrom, s.submittedAt) " +
+           "AND s.submittedAt <= COALESCE(:dateTo, s.submittedAt)";
+
     @Query("SELECT s FROM Submission s WHERE s.form.id = :formId ORDER BY s.submittedAt DESC")
     List<Submission> findByFormIdOrderBySubmittedAtDesc(@Param("formId") UUID formId);
 
@@ -164,25 +173,12 @@ public interface SubmissionRepository extends JpaRepository<Submission, UUID> {
            "LEFT JOIN FETCH s.formVersion fv " +
            "LEFT JOIN FETCH s.submittedBy sb " +
            "LEFT JOIN FETCH s.reviewedBy rb " +
-           "WHERE (:projectId IS NULL OR f.project.id = :projectId) " +
-           "AND (:formId IS NULL OR f.id = :formId) " +
-           "AND (:formVersionId IS NULL OR fv.id = :formVersionId) " +
-           "AND (:status IS NULL OR s.status = :status) " +
-           "AND (:submittedById IS NULL OR sb.id = :submittedById) " +
-           "AND s.submittedAt >= COALESCE(:dateFrom, s.submittedAt) " +
-           "AND s.submittedAt <= COALESCE(:dateTo, s.submittedAt) " +
-           "ORDER BY s.submittedAt DESC",
+           SUBMISSION_FILTERS + " ORDER BY s.submittedAt DESC",
            countQuery = "SELECT COUNT(s) FROM Submission s " +
            "JOIN s.form f " +
            "LEFT JOIN s.formVersion fv " +
            "LEFT JOIN s.submittedBy sb " +
-           "WHERE (:projectId IS NULL OR f.project.id = :projectId) " +
-           "AND (:formId IS NULL OR f.id = :formId) " +
-           "AND (:formVersionId IS NULL OR fv.id = :formVersionId) " +
-           "AND (:status IS NULL OR s.status = :status) " +
-           "AND (:submittedById IS NULL OR sb.id = :submittedById) " +
-           "AND s.submittedAt >= COALESCE(:dateFrom, s.submittedAt) " +
-           "AND s.submittedAt <= COALESCE(:dateTo, s.submittedAt)")
+           SUBMISSION_FILTERS)
     Page<Submission> findSubmissionsBase(
             @Param("projectId") UUID projectId,
             @Param("formId") UUID formId,
@@ -197,13 +193,7 @@ public interface SubmissionRepository extends JpaRepository<Submission, UUID> {
            "JOIN s.form f " +
            "LEFT JOIN s.formVersion fv " +
            "LEFT JOIN s.submittedBy sb " +
-           "WHERE (:projectId IS NULL OR f.project.id = :projectId) " +
-           "AND (:formId IS NULL OR f.id = :formId) " +
-           "AND (:formVersionId IS NULL OR fv.id = :formVersionId) " +
-           "AND (:status IS NULL OR s.status = :status) " +
-           "AND (:submittedById IS NULL OR sb.id = :submittedById) " +
-           "AND s.submittedAt >= COALESCE(:dateFrom, s.submittedAt) " +
-           "AND s.submittedAt <= COALESCE(:dateTo, s.submittedAt)")
+           SUBMISSION_FILTERS)
     long countSubmissionsBase(
             @Param("projectId") UUID projectId,
             @Param("formId") UUID formId,
@@ -248,7 +238,7 @@ public interface SubmissionRepository extends JpaRepository<Submission, UUID> {
 
         long rawOffset = pageable.getOffset();
         int start = rawOffset >= filtered.size() ? filtered.size() : (int) rawOffset;
-        int end = Math.min(start + pageable.getPageSize(), filtered.size());
+        int end = (int) Math.min((long) start + pageable.getPageSize(), filtered.size());
         return new PageImpl<>(filtered.subList(start, end), pageable, filtered.size());
     }
 
