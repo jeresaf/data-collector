@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import api from '@/services/api'
@@ -58,7 +59,7 @@ export const useProjectSettingsStore = defineStore('projectSettings', () => {
       return settings.value
     } catch (err: any) {
       error.value =
-        err.response?.data?.message || 'Failed to load project settings'
+        apiErrorMessage(err, 'Failed to load project settings')
       throw err
     } finally {
       loading.value = false
@@ -74,7 +75,7 @@ export const useProjectSettingsStore = defineStore('projectSettings', () => {
       return await fetchSettings(projectId)
     } catch (err: any) {
       error.value =
-        err.response?.data?.message || 'Failed to initialize project settings'
+        apiErrorMessage(err, 'Failed to initialize project settings')
       throw err
     } finally {
       loading.value = false
@@ -133,7 +134,7 @@ export const useProjectSettingsStore = defineStore('projectSettings', () => {
       return normalized
     } catch (err: any) {
       error.value =
-        err.response?.data?.message || `Failed to update ${settingKey}`
+        apiErrorMessage(err, `Failed to update ${settingKey}`)
       throw err
     } finally {
       savingKey.value = null

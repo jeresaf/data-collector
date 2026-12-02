@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import api from '@/services/api'
@@ -48,7 +49,7 @@ export const useProjectMembersStore = defineStore('projectMembers', () => {
       members.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load project members'
+      error.value = apiErrorMessage(err, 'Failed to load project members')
       throw err
     } finally {
       loading.value = false
@@ -105,7 +106,7 @@ export const useProjectMembersStore = defineStore('projectMembers', () => {
 
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to add project member'
+      error.value = apiErrorMessage(err, 'Failed to add project member')
       throw err
     } finally {
       saving.value = false
@@ -120,7 +121,7 @@ export const useProjectMembersStore = defineStore('projectMembers', () => {
       await api.delete(`/projects/${projectId}/members/${memberId}`)
       members.value = members.value.filter(member => member.id !== memberId)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to remove project member'
+      error.value = apiErrorMessage(err, 'Failed to remove project member')
       throw err
     } finally {
       saving.value = false

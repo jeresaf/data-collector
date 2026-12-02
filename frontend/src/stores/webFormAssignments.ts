@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -69,7 +70,7 @@ export const useWebFormAssignmentsStore = defineStore('webFormAssignments', () =
     try {
       await fetchAssignments(projectId, formId)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load web form assignments'
+      error.value = apiErrorMessage(err, 'Failed to load web form assignments')
       throw err
     } finally {
       loading.value = false
@@ -86,7 +87,7 @@ export const useWebFormAssignmentsStore = defineStore('webFormAssignments', () =
         fetchRoles(projectId, formId),
       ])
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load web form access settings'
+      error.value = apiErrorMessage(err, 'Failed to load web form access settings')
       throw err
     } finally {
       loading.value = false
@@ -113,7 +114,7 @@ export const useWebFormAssignmentsStore = defineStore('webFormAssignments', () =
       upsert(response.data)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to assign web user'
+      error.value = apiErrorMessage(err, 'Failed to assign web user')
       throw err
     } finally {
       saving.value = false
@@ -134,7 +135,7 @@ export const useWebFormAssignmentsStore = defineStore('webFormAssignments', () =
       upsert(response.data)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to assign project role'
+      error.value = apiErrorMessage(err, 'Failed to assign project role')
       throw err
     } finally {
       saving.value = false
@@ -152,7 +153,7 @@ export const useWebFormAssignmentsStore = defineStore('webFormAssignments', () =
       await api.delete(`${base(projectId, formId)}/${assignmentId}`)
       assignments.value = assignments.value.filter((item) => item.id !== assignmentId)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to remove web form assignment'
+      error.value = apiErrorMessage(err, 'Failed to remove web form assignment')
       throw err
     } finally {
       saving.value = false

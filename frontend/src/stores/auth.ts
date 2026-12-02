@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import api from '@/services/api'
@@ -110,9 +111,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err: any) {
       clearSession()
       error.value =
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        'Unable to sign in. Check your username and password.'
+        apiErrorMessage(err, 'Unable to sign in. Check your username and password.', true)
       throw err
     } finally {
       loading.value = false
