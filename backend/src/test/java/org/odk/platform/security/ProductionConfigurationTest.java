@@ -2,15 +2,21 @@ package org.odk.platform.security;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.env.YamlPropertySourceLoader;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
+
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ProductionConfigurationTest {
     @Test
     void productionProfileSuppressesHealthDetailsAndVerboseDiagnostics() throws Exception {
+        // The test classpath has its own application.yml. Read the actual
+        // application resource copied alongside the production classes.
+        Path applicationClasses = Path.of(SecurityConfig.class.getProtectionDomain()
+                .getCodeSource().getLocation().toURI());
         var documents = new YamlPropertySourceLoader()
-                .load("application", new ClassPathResource("application.yml"));
+                .load("application", new FileSystemResource(applicationClasses.resolve("application.yml")));
         var prod = documents.stream()
                 .filter(doc -> "prod".equals(doc.getProperty("spring.config.activate.on-profile")))
                 .findFirst().orElseThrow();

@@ -1,5 +1,6 @@
 package org.odk.platform.security;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -19,6 +20,8 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 
 @Configuration
@@ -27,6 +30,9 @@ import java.util.List;
 public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+
+    @Value("${app.cors.allowed-origins:http://localhost:3000,http://localhost:5173}")
+    private String allowedOrigins = "http://localhost:3000,http://localhost:5173";
 
     public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
@@ -95,10 +101,39 @@ public class SecurityConfig {
                 || requestUri.startsWith("/forms/");
     }
 
+    // Credentialed CORS must use explicit HTTP(S) origins, not patterns.
+    // A deliberately empty value disables cross-origin access.
+    static List<String> parseAllowedOrigins(String configured) {
+        if (configured.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(configured.split(",", -1))
+                .map(String::trim)
+                .map(origin -> {
+                    URI uri;
+                    try {
+                        uri = URI.create(origin);
+                    } catch (IllegalArgumentException ex) {
+                        throw new IllegalArgumentException("Invalid configured CORS origin");
+                    }
+                    if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                            || uri.getHost() == null || uri.getRawUserInfo() != null
+                            || uri.getRawQuery() != null || uri.getRawFragment() != null
+                            || (uri.getRawPath() != null && !uri.getRawPath().isEmpty())
+                            || uri.getPort() == 0 || uri.getPort() > 65535
+                            || origin.endsWith(":") || origin.contains("*")) {
+                        throw new IllegalArgumentException("Invalid configured CORS origin");
+                    }
+                    return origin;
+                })
+                .distinct()
+                .toList();
+    }
+
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(List.of("http://localhost:3000", "http://localhost:5173"));
+        configuration.setAllowedOrigins(parseAllowedOrigins(allowedOrigins));
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
         configuration.setAllowCredentials(true);
