@@ -172,3 +172,18 @@ spring:
   datasource:
     hikari:
       maximum-pool-size: 50
+
+# Public health remains available for readiness checks, without internal details.
+management:
+  endpoint:
+    health:
+      show-details: never
+
+# Avoid verbose application, security and SQL diagnostics in production.
+logging:
+  level:
+    org.odk.platform: INFO
+    org.springframework.security: WARN
+    org.hibernate.SQL: WARN
+    org.hibernate.type.descriptor.sql.BasicBinder: WARN
+    org.hibernate.orm.jdbc.bind: WARN

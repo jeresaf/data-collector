@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -84,7 +85,7 @@ export const useAuditStore = defineStore('audit', () => {
       totalPages.value = response.data.totalPages
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load audit trail'
+      error.value = apiErrorMessage(err, 'Failed to load audit trail')
       throw err
     } finally {
       loading.value = false

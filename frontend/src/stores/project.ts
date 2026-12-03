@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -53,7 +54,7 @@ export const useProjectStore = defineStore('project', () => {
       projects.value = result
       return result
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch projects'
+      error.value = apiErrorMessage(err, 'Failed to fetch projects')
       throw err
     } finally {
       loading.value = false
@@ -68,7 +69,7 @@ export const useProjectStore = defineStore('project', () => {
       currentProject.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch project'
+      error.value = apiErrorMessage(err, 'Failed to fetch project')
       throw err
     } finally {
       loading.value = false
@@ -83,7 +84,7 @@ export const useProjectStore = defineStore('project', () => {
       projects.value.unshift(response.data)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to create project'
+      error.value = apiErrorMessage(err, 'Failed to create project')
       throw err
     } finally {
       loading.value = false
@@ -104,7 +105,7 @@ export const useProjectStore = defineStore('project', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to update project'
+      error.value = apiErrorMessage(err, 'Failed to update project')
       throw err
     } finally {
       loading.value = false
@@ -121,7 +122,7 @@ export const useProjectStore = defineStore('project', () => {
         currentProject.value = null
       }
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to delete project'
+      error.value = apiErrorMessage(err, 'Failed to delete project')
       throw err
     } finally {
       loading.value = false
@@ -142,7 +143,7 @@ export const useProjectStore = defineStore('project', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to archive project'
+      error.value = apiErrorMessage(err, 'Failed to archive project')
       throw err
     } finally {
       loading.value = false

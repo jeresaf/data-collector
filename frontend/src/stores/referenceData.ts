@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/services/api'
@@ -75,7 +76,7 @@ export const useReferenceDataStore = defineStore('referenceData', () => {
       lists.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load reference lists'
+      error.value = apiErrorMessage(err, 'Failed to load reference lists')
       throw err
     } finally {
       loading.value = false
