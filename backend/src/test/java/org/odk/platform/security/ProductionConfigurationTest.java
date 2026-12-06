@@ -27,5 +27,8 @@ class ProductionConfigurationTest {
         assertEquals("WARN", prod.getProperty("logging.level.org.hibernate.type.descriptor.sql.BasicBinder"));
         assertEquals("WARN", prod.getProperty("logging.level.org.hibernate.orm.jdbc.bind"));
         assertEquals(true, prod.getProperty("spring.flyway.clean-disabled"));
+        assertEquals("${SPRING_DATASOURCE_URL}", prod.getProperty("spring.datasource.url"));
+        assertEquals("${SPRING_DATASOURCE_USERNAME}", prod.getProperty("spring.datasource.username"));
+        assertEquals("${SPRING_DATASOURCE_PASSWORD}", prod.getProperty("spring.datasource.password"));
     }
 }
