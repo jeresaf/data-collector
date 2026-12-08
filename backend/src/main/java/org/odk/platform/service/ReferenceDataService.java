@@ -156,6 +156,12 @@ public class ReferenceDataService {
         ReferenceList list = requireList(projectId, listId);
         ReferenceItem item = requireItem(listId, itemId);
         String itemKey = item.getItemKey();
+        // Remove referencing entities before removing the item. Database-level
+        // cascades alone cannot reconcile already-managed Hibernate entities.
+        relationshipRepository.deleteByChildItemId(itemId);
+        relationshipRepository.deleteByParentItemId(itemId);
+        relationshipRepository.flush();
+        list.getItems().removeIf(existing -> itemId.equals(existing.getId()));
         itemRepository.delete(item);
         auditReferenceChange(projectId, listId, list.getName(), "ITEM_DELETED", itemKey);
     }
