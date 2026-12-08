@@ -55,3 +55,27 @@ Android connected #148 passed 12/14; both remaining failures were first-launch
 Espresso focus exceptions. Exact unchanged-run rerun requested. Android
 OSV scan reported findings in multiple module lockfiles; scope-aware
 triage and native build qualification remain open.
+
+## R1 qualification and R2 tooling candidate
+
+Backend CI #1037: 812/814 H2 tests passed; reference-item deletion and
+web-session deletion failed on managed references under upgraded Hibernate.
+Commit de4c31556a2f719860afbf4a2d39c046f377588a deletes dependent entities in foreign-key order and expands
+the existing web-session test to check attachments. PostgreSQL was skipped
+and must be run. The Maven scan narrowed to Jackson, Commons Lang,
+PostgreSQL JDBC and Spring Web/MVC advisories. This follow-up aligns
+Jackson at 2.21.7 and pins JDBC 42.7.12 and Commons Lang 3.18.0.
+Spring Web/MVC findings list 7.0.9 as a fixed version; Boot 4/Framework 7
+compatibility is a separate unresolved gate, not an isolated Spring jar override.
+
+Frontend candidate #1 generated manifests (artifact 16139811614), passed
+unit/build and all 20 browser tests, and produced zero production findings.
+Full audit still reported 3 critical, 3 high and 5 moderate findings
+(artifact 16138914312). The second candidate uses Node 22, Vite 6.4.6,
+Vitest 4.1.12, plugin-vue 5.2.4 and compatible targeted transitive updates.
+Authoritative manifests remain unchanged until reviewed and imported.
+No force upgrade or vulnerability suppression.
+
+Android connected #148 passed all 14 profiles on rerun against
+backend 6b6c91b772f3646c4c3a956a6f07c5367ac5b869 and Android
+261e3f58aa142d09a7f7b5e17428946a5ecbe5d7. Security scans remain failing.

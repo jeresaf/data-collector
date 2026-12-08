@@ -29,13 +29,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '22'
       - name: Generate candidate lockfile from registry
         run: |
           set -euo pipefail
           npm install --package-lock-only --ignore-scripts --save-exact axios@1.20.0 vue@3.5.42
           npm install --package-lock-only --ignore-scripts --save-dev --save-exact @playwright/test@1.65.2
+          npm install --package-lock-only --ignore-scripts --save-dev --save-exact vite@6.4.6 vitest@4.1.12 @vitejs/plugin-vue@5.2.4
           npm update --package-lock-only --ignore-scripts follow-redirects source-map-js
+          npm update --package-lock-only --ignore-scripts brace-expansion cross-spawn ws
       - name: Retain generated manifests before testing
         uses: actions/upload-artifact@v5
         with:
