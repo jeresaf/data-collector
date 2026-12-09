@@ -30,7 +30,13 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
+      - name: Pin npm 11 for peer dependency resolution
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          test "$(npm --version)" = 11.21.3
+          node --version
       - name: Generate candidate lockfile from registry
+        id: generate
         run: |
           set -euo pipefail
           # Resolve a fresh candidate in this disposable checkout. Avoid
@@ -68,7 +74,7 @@ jobs:
       - name: Candidate browser regression
         run: npm run test:e2e
       - name: Audit generated candidate
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
         run: |
           mkdir -p dependency-audit
           full=0
@@ -79,7 +85,7 @@ jobs:
           test "$full" = 0
           test "$production" = 0
       - name: Retain candidate audit evidence
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
         uses: actions/upload-artifact@v5
         with:
           name: frontend-security-candidate-audit

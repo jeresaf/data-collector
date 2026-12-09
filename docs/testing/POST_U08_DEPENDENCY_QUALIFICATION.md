@@ -102,3 +102,22 @@ explicitly selected direct versions. This can change more transitive
 versions than the first candidate; inspect the resulting lockfile, run
 all regressions and audit before promoting. No authoritative lockfile change
 is included in this commit.
+
+## Functionally qualified Boot 3.5 checkpoint and next candidate
+
+Backend 0a610bccc5e8fcd308e3d9533e0c5ee6f5f4111b passed CI #1043: 814 H2, 115 PostgreSQL, zero failures/errors/skips,
+and existing frontend unit/build/browser gates. Retain this exact checkpoint.
+Security #5 still reports the three Spring Web/MVC findings. Frontend candidate
+#4 failed npm 10 resolution with edgesOut before lockfile generation; its
+ENOLOCK audit is not valid evidence. Pin npm 11.21.3 on Node 22 for the
+disposable candidate; do not disable peer dependency validation. See npm/cli
+issue #9787 and npm v11 changelog. Run the audit only after successful generation.
+Candidate #1 reports remain valid for its own generated lockfile only.
+
+Boot 4 assessment: use an isolated compatibility probe, retain Java 17 and
+the Boot 3.5 candidate. Framework 7, Security 7, Hibernate 7, Servlet 6.1,
+Flyway integration, modular test starters and Jackson 2/3 are migration
+boundaries; compile success alone will not qualify the system. Prefer the
+Boot 4 Jackson 2 compatibility module initially, then assess Jackson 3
+separately. No standalone override to Spring Framework 7 in Boot 3.
+Official guide: https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide
