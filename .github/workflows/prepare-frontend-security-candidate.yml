@@ -33,11 +33,22 @@ jobs:
       - name: Generate candidate lockfile from registry
         run: |
           set -euo pipefail
-          npm install --package-lock-only --ignore-scripts --save-exact axios@1.20.0 vue@3.5.42
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact @playwright/test@1.65.2
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact vite@6.4.6 vitest@4.1.12 @vitejs/plugin-vue@5.2.4
-          npm update --package-lock-only --ignore-scripts follow-redirects source-map-js
-          npm update --package-lock-only --ignore-scripts brace-expansion cross-spawn ws
+          # Resolve a fresh candidate in this disposable checkout. Avoid
+          # sequential npm update on the old v2 lockfile (edgesOut failure).
+          npm pkg set 'dependencies.axios=1.20.0' 'dependencies.vue=3.5.42'
+          npm pkg set 'devDependencies.@playwright/test=1.65.2' 'devDependencies.vite=6.4.6' 'devDependencies.vitest=4.1.12' 'devDependencies.@vitejs/plugin-vue=5.2.4'
+          rm package-lock.json
+          npm install --package-lock-only --ignore-scripts --no-audit
+          node - <<'JS'
+          const p = require('./package.json')
+          const l = require('./package-lock.json')
+          for (const [name, version] of Object.entries({...p.dependencies, ...p.devDependencies})) {
+            if (l.packages[''].dependencies?.[name] !== version && l.packages[''].devDependencies?.[name] !== version) {
+              throw Error('Candidate manifest/lock mismatch: ' + name)
+            }
+            console.log(name + ': ' + (l.packages['node_modules/' + name]?.version || 'not at root'))
+          }
+          JS
       - name: Retain generated manifests before testing
         uses: actions/upload-artifact@v5
         with:

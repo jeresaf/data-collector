@@ -79,3 +79,26 @@ No force upgrade or vulnerability suppression.
 Android connected #148 passed all 14 profiles on rerun against
 backend 6b6c91b772f3646c4c3a956a6f07c5367ac5b869 and Android
 261e3f58aa142d09a7f7b5e17428946a5ecbe5d7. Security scans remain failing.
+
+## Follow-up qualification
+
+CI #1041: 813/814 H2 tests passed; the web form session/attachment deletion
+fix passed. Reference item audit flush and parent list deletion still
+reported transient ReferenceItem references. The new candidate removes
+owning-side properties and relationships explicitly before deleting items,
+uses the same deletion helper for list deletion, and checks remaining
+cross-list items, properties and links in the original integration test.
+PostgreSQL is still pending.
+
+Maven security assessment #4 lists three remaining Spring Web/MVC advisories
+(GHSA-549f-4rpc-3rw9, GHSA-j9f9-w8pj-32f8, GHSA-pc63-qcmh-9cmg).
+The previously reported non-Spring components no longer appear in that scan.
+No advisory exceptions have been introduced.
+
+Frontend candidate #3 failed npm resolution with edgesOut before manifest
+retention. Its incomplete candidate audit is not comparable with candidate
+#1. The replacement generates one fresh lockfile in disposable CI from
+explicitly selected direct versions. This can change more transitive
+versions than the first candidate; inspect the resulting lockfile, run
+all regressions and audit before promoting. No authoritative lockfile change
+is included in this commit.
