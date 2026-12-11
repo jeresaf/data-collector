@@ -40,13 +40,28 @@ curl http://localhost:8080/actuator/health
 
 ## Docker Compose (Recommended)
 
+Before starting a new deployment, supply `POSTGRES_PASSWORD` and `JWT_SECRET`
+in a protected local `.env` file or the deployment environment. Use a unique,
+strong database password and a base64-encoded random JWT signing secret (for
+example, generate one with `openssl rand -base64 64 | tr -d '\\n'`).
+Never commit the actual values. Compose uses the same database password for
+PostgreSQL and the backend, and refuses to start if either secret is unset or
+empty.
+
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
+
+For an existing PostgreSQL volume, changing `POSTGRES_PASSWORD` does not
+change the stored database role password. Coordinate a credential rotation and
+backup before restarting the backend; do not remove the volume to rotate
+credentials. Production deployments must restrict database/network access and
+terminate HTTPS at a trusted ingress. The example Compose file is not a
+production security certification.
 
 Services:
 - **backend**: `http://localhost:8080`
-- **postgres**: `localhost:5432`
+- **postgres**: `localhost:5433`
 - **frontend**: `http://localhost:5173` (when implemented)
 
 ### Stop
@@ -88,9 +103,9 @@ data-collector-nvidia/
 ## Configuration
 
 ### Profiles
-- `local` - Local development (H2 or PostgreSQL)
+- `dev` - Local development (PostgreSQL; default for compatibility)
 - `test` - Test profile (H2 in-memory)
-- `prod` - Production (PostgreSQL)
+- `prod` - Production (PostgreSQL); set `SPRING_PROFILES_ACTIVE=prod` explicitly and provide `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, and `JWT_SECRET`
 
 ### Key Properties (application.yml)
 ```yaml

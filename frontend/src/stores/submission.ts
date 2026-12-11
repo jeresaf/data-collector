@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -136,7 +137,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch submissions'
+      error.value = apiErrorMessage(err, 'Failed to fetch submissions')
       throw err
     } finally {
       loading.value = false
@@ -158,7 +159,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       const response = await api.get<number>(`/submissions/count?${params.toString()}`)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch submission count'
+      error.value = apiErrorMessage(err, 'Failed to fetch submission count')
       throw err
     }
   }
@@ -171,7 +172,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       currentSubmission.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch submission'
+      error.value = apiErrorMessage(err, 'Failed to fetch submission')
       throw err
     } finally {
       loading.value = false
@@ -191,7 +192,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to download XML'
+      error.value = apiErrorMessage(err, 'Failed to download XML')
       throw err
     }
   }
@@ -209,7 +210,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to download JSON'
+      error.value = apiErrorMessage(err, 'Failed to download JSON')
       throw err
     }
   }
@@ -227,7 +228,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to download attachment'
+      error.value = apiErrorMessage(err, 'Failed to download attachment')
       throw err
     }
   }
@@ -240,7 +241,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       currentSubmission.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to update status'
+      error.value = apiErrorMessage(err, 'Failed to update status')
       throw err
     } finally {
       loading.value = false
@@ -252,7 +253,7 @@ export const useSubmissionStore = defineStore('submission', () => {
       const response = await api.get<Record<string, any>>(`/submissions/${submissionId}/answers`)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch flattened answers'
+      error.value = apiErrorMessage(err, 'Failed to fetch flattened answers')
       throw err
     }
   }

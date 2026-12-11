@@ -289,7 +289,7 @@ class WebFormRuntimeServiceTest {
     }
 
     @Test
-    void deleteSession_deletesSessionAndAnswers() {
+    void deleteSession_deletesSessionAndAnswers() throws Exception {
         WebFormSession session = webFormRuntimeService.startSession(formVersionId, userId, null);
 
         var formDef = webFormRuntimeService.getFormDefinition(session.getId());
@@ -297,6 +297,9 @@ class WebFormRuntimeServiceTest {
         webFormRuntimeService.saveAnswer(session.getId(), "name", "John", null, null);
 
         UUID sessionId = session.getId();
+        byte[] bytes = "attachment".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        webFormRuntimeService.saveAttachment(sessionId, null, "name", "test.txt",
+                "text/plain", bytes.length, bytes);
 
         webFormRuntimeService.deleteSession(sessionId);
 
@@ -306,6 +309,7 @@ class WebFormRuntimeServiceTest {
 
         List<WebFormAnswer> answers = answerRepository.findBySessionId(sessionId);
         assertTrue(answers.isEmpty());
+        assertTrue(attachmentRepository.findBySessionId(sessionId).isEmpty());
     }
 
     @Test

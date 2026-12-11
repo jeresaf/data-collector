@@ -1,0 +1,94 @@
+name: Prepare frontend security upgrade candidate
+
+on:
+  pull_request:
+    branches: [development]
+    paths:
+      - '.github/workflows/prepare-frontend-security-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-security-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feature/post-u08-code-consolidation')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Pin npm 11 for peer dependency resolution
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          test "$(npm --version)" = 11.21.3
+          node --version
+      - name: Generate candidate lockfile from registry
+        id: generate
+        run: |
+          set -euo pipefail
+          # Resolve a fresh candidate in this disposable checkout. Avoid
+          # sequential npm update on the old v2 lockfile (edgesOut failure).
+          npm pkg set 'dependencies.axios=1.20.0' 'dependencies.vue=3.5.42'
+          npm pkg set 'devDependencies.@playwright/test=1.65.2' 'devDependencies.vite=6.4.6' 'devDependencies.vitest=4.1.12' 'devDependencies.@vitejs/plugin-vue=5.2.4'
+          rm package-lock.json
+          npm install --package-lock-only --ignore-scripts --no-audit
+          node - <<'JS'
+          const p = require('./package.json')
+          const l = require('./package-lock.json')
+          for (const [name, version] of Object.entries({...p.dependencies, ...p.devDependencies})) {
+            if (l.packages[''].dependencies?.[name] !== version && l.packages[''].devDependencies?.[name] !== version) {
+              throw Error('Candidate manifest/lock mismatch: ' + name)
+            }
+            console.log(name + ': ' + (l.packages['node_modules/' + name]?.version || 'not at root'))
+          }
+          JS
+      - name: Retain generated manifests before testing
+        uses: actions/upload-artifact@v5
+        with:
+          name: frontend-security-candidate-manifests
+          path: |
+            frontend/package.json
+            frontend/package-lock.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Verify candidate installation and tests
+        run: |
+          npm ci
+          npm test -- --run
+          npm run build
+      - name: Install candidate Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Candidate browser regression
+        run: npm run test:e2e
+      - name: Audit generated candidate
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        run: |
+          mkdir -p dependency-audit
+          full=0
+          production=0
+          npm audit --package-lock-only --audit-level=high --json > dependency-audit/full.json || full=$?
+          npm audit --package-lock-only --omit=dev --audit-level=high --json > dependency-audit/production.json || production=$?
+          node -e 'for (const p of ["full","production"]) {const j=require("./dependency-audit/"+p+".json");if(j.error||!j.metadata?.vulnerabilities)throw Error("Incomplete audit "+p); console.log(p, j.metadata.vulnerabilities)}'
+          test "$full" = 0
+          test "$production" = 0
+      - name: Retain candidate audit evidence
+        if: ${{ !cancelled() && steps.generate.outcome == 'success' }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: frontend-security-candidate-audit
+          path: frontend/dependency-audit/*.json
+          if-no-files-found: error
+          retention-days: 14
