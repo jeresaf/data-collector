@@ -32,11 +32,23 @@ jobs:
         working-directory: backend
         run: |
           set -euo pipefail
-          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom \
-            -DincludeCompileScope=true -DincludeRuntimeScope=true \
-            -DincludeProvidedScope=false -DincludeSystemScope=false \
-            -DincludeTestScope=false -DoutputFormat=json
           mkdir -p "$RUNNER_TEMP/maven-security"
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/maven-security/resolve-$attempt.log"
+            status=0
+            mvn -B -ntp -U org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom \
+              -DincludeCompileScope=true -DincludeRuntimeScope=true \
+              -DincludeProvidedScope=false -DincludeSystemScope=false \
+              -DincludeTestScope=false -DoutputFormat=json 2>&1 | tee "$log" || status=$?
+            if [ "$status" = 0 ]; then
+              break
+            fi
+            if [ "$attempt" = 3 ] || ! grep -Eqi 'HTTP Status: 429|status code: 429|Too Many Requests' "$log"; then
+              exit "$status"
+            fi
+            sleep "$((attempt * 30))"
+          done
+          test -s target/bom.json
           cp target/bom.json "$RUNNER_TEMP/maven-security/bom.json"
           python3 - <<'PY'
           import json, os
