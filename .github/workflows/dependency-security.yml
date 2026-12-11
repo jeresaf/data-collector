@@ -2,7 +2,7 @@ name: Dependency security assessment
 
 on:
   pull_request:
-    branches: [development]
+    branches: [development, feature/post-u08-code-consolidation]
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [development]
@@ -29,7 +29,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '22'
+      - name: Pin candidate npm audit toolchain
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          test "$(npm --version)" = 11.21.3
       - name: Audit full and production dependency graphs
         working-directory: frontend
         run: |

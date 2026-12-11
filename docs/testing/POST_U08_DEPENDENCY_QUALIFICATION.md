@@ -121,3 +121,34 @@ boundaries; compile success alone will not qualify the system. Prefer the
 Boot 4 Jackson 2 compatibility module initially, then assess Jackson 3
 separately. No standalone override to Spring Framework 7 in Boot 3.
 Official guide: https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide
+
+## C06-R2 exact frontend candidate import (2026-12-11)
+
+Candidate #5 (run 48244161060, source bdce947a6afaa00b94a24c41b25de7bdb7ebd52c)
+passed installation, unit tests, build, browser regression and both high/critical
+audit gates. Artifact 16255957048 contains the exact generated manifests;
+artifact 16256279267 contains full and production audit evidence.
+The full graph has five moderate findings (@vue/test-utils, editorconfig,
+glob, js-beautify, minimatch), zero high/critical; production has zero findings.
+These are scan results, not a guarantee of absence of vulnerabilities.
+
+The isolated promotion branch imports those bytes without re-resolving:
+- package.json SHA-256 aa875947f219ac74844422ff6820277c1c8c4363693e717fdcb550a5ce4a578e
+- package-lock.json SHA-256 e1e498987f9812f93c3ad974b8e3f464a7abd4286342a08fca12e9b6deba2df4
+
+One-shot import run 48738821762 succeeded; manifest commit
+b66fec622f80f22fe1a750540b2492d733431330. The importer was removed in
+99da6c2aab96f0a701de556110e06a00d9a9f848. Fresh branch regression and audit
+evidence are required before promotion into the consolidation branch.
+No dependency advisory exclusions were added.
+
+Backend quality gate #1045 passed on the previous consolidation head;
+security #6 still reports three Spring Web/MVC findings (two critical,
+one medium). Android contract #45 passed; connected #149 passed 13/14
+profiles and both preparation jobs. The bound-amendment-lost-response
+job (148102595946) failed at the first-launch setup of
+historicalRecordOffersIndependentVisitButNeverAmendment with Espresso
+RootViewWithoutFocusException, before the test body; tracked task count was
+zero. This is not evidence of a failed amendment assertion, nor is the
+profile qualified. Android security #2 remains failed. C06-R3, C06-R4 and
+C09 remain open; no physical-device or production acceptance is asserted.
