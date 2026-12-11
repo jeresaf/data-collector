@@ -1,0 +1,104 @@
+name: Resolved Maven dependency security gate
+
+on:
+  pull_request:
+    branches: [development, feature/post-u08-code-consolidation]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: resolved-maven-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolved-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Resolve actual compile and runtime Maven graph
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          mvn -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom \
+            -DincludeCompileScope=true -DincludeRuntimeScope=true \
+            -DincludeProvidedScope=false -DincludeSystemScope=false \
+            -DincludeTestScope=false -DoutputFormat=json
+          mkdir -p "$RUNNER_TEMP/maven-security"
+          cp target/bom.json "$RUNNER_TEMP/maven-security/bom.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          d = Path(os.environ["RUNNER_TEMP"]) / "maven-security"
+          components = json.loads((d / "bom.json").read_text())["components"]
+          expected = set()
+          for c in components:
+              if not c.get("purl", "").startswith("pkg:maven/"):
+                  raise SystemExit("Non-Maven or missing package URL: " + str(c.get("name")))
+              expected.add((c["group"] + ":" + c["name"], c["version"]))
+          names = {name for name, _ in expected}
+          required = {"org.springframework:spring-web", "org.springframework:spring-webmvc",
+                      "org.springframework:spring-core", "org.postgresql:postgresql",
+                      "org.hibernate.orm:hibernate-core"}
+          if not required <= names:
+              raise SystemExit("Missing expected runtime coordinates: " + str(required - names))
+          (d / "expected.json").write_text(json.dumps(sorted(expected), indent=2))
+          print(f"Resolved runtime Maven coordinates: {len(expected)}")
+          PY
+      - name: Scan resolved BOM with full coverage and fail closed
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/maven-security"
+          status=0
+          docker run --rm -v "$d:/scan:ro" ghcr.io/google/osv-scanner:v2.6.0 \
+            scan source --all-packages --format=json -L /scan/bom.json \
+            > "$d/osv.json" 2> "$d/osv.stderr.log" || status=$?
+          cat "$d/osv.stderr.log"
+          echo "$status" > "$d/osv.exit"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          d = Path(os.environ["RUNNER_TEMP"]) / "maven-security"
+          expected = {tuple(row) for row in json.loads((d / "expected.json").read_text())}
+          result = json.loads((d / "osv.json").read_text())
+          scanned = set()
+          findings = set()
+          for source in result["results"]:
+              for entry in source["packages"]:
+                  p = entry["package"]
+                  if p.get("ecosystem") == "Maven":
+                      key = (p["name"], p["version"])
+                      scanned.add(key)
+                      for vuln in entry.get("vulnerabilities", []):
+                          findings.add((*key, vuln["id"]))
+          missing = sorted(expected - scanned)
+          summary = {"expected": len(expected), "scanned": len(scanned),
+                     "missing": missing, "findings": sorted(findings)}
+          (d / "coverage.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          if missing or not scanned:
+              raise SystemExit("Incomplete vulnerability scan coverage")
+          if findings:
+              raise SystemExit("Resolved dependency vulnerabilities reported")
+          PY
+          test "$status" = 0
+      - name: Retain resolved BOM and coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: maven-resolved-dependency-security
+          path: ${{ runner.temp }}/maven-security/
+          if-no-files-found: error
+          retention-days: 14
