@@ -19,7 +19,7 @@ import org.odk.platform.repository.XFormRepository;
 import org.odk.platform.service.storage.StorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -88,7 +88,7 @@ class WebFormMediaIntegrationTest {
     @Autowired
     private SubmissionAttachmentRepository submissionAttachmentRepository;
 
-    @MockBean
+    @MockitoBean
     private StorageService storageService;
 
     private final Map<String, byte[]> storedObjects = new ConcurrentHashMap<>();

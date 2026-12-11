@@ -12,9 +12,9 @@ import org.odk.platform.service.SubmissionService;
 import org.odk.platform.service.storage.StorageService;
 import org.odk.platform.service.storage.StorageServiceFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.data.jpa.mapping.JpaMetamodelMappingContext;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
@@ -44,14 +44,14 @@ class SubmissionReviewIntegrationTest {
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
 
-    @MockBean SubmissionService submissionService;
-    @MockBean StorageServiceFactory storageServiceFactory;
-    @MockBean AuditService auditService;
+    @MockitoBean SubmissionService submissionService;
+    @MockitoBean StorageServiceFactory storageServiceFactory;
+    @MockitoBean AuditService auditService;
 
     // Keep unrelated global infrastructure out of this MVC slice.
-    @MockBean org.odk.platform.security.OpenRosaBasicAuthFilter openRosaBasicAuthFilter;
-    @MockBean org.odk.platform.security.JwtAuthenticationFilter jwtAuthenticationFilter;
-    @MockBean(name = "jpaMappingContext") JpaMetamodelMappingContext jpaMappingContext;
+    @MockitoBean org.odk.platform.security.OpenRosaBasicAuthFilter openRosaBasicAuthFilter;
+    @MockitoBean org.odk.platform.security.JwtAuthenticationFilter jwtAuthenticationFilter;
+    @MockitoBean(name = "jpaMappingContext") JpaMetamodelMappingContext jpaMappingContext;
 
     private StorageService storageService;
 

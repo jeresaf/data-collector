@@ -42,7 +42,10 @@ spring:
     multipart:
       max-file-size: 50MB
       max-request-size: 50MB
-  jackson:
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+  jackson2:
     serialization:
       write-dates-as-timestamps: false
     deserialization:
