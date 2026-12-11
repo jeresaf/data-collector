@@ -87,7 +87,8 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/maven-security"
           status=0
-          docker run --rm -v "$d:/scan:ro" ghcr.io/google/osv-scanner:v2.6.0 \
+          # v2.7.0 fixes dropped Maven group IDs in CycloneDX scans (#3099/#3137).
+          docker run --rm -v "$d:/scan:ro" ghcr.io/google/osv-scanner:v2.7.0 \
             scan source --all-packages --format=json -L /scan/bom.json \
             > "$d/osv.json" 2> "$d/osv.stderr.log" || status=$?
           cat "$d/osv.stderr.log"
@@ -109,11 +110,13 @@ jobs:
                       for vuln in entry.get("vulnerabilities", []):
                           findings.add((*key, vuln["id"]))
           missing = sorted(expected - scanned)
+          unexpected = sorted(scanned - expected)
           summary = {"expected": len(expected), "scanned": len(scanned),
-                     "missing": missing, "findings": sorted(findings)}
+                     "missing": missing, "unexpected": unexpected,
+                     "findings": sorted(findings)}
           (d / "coverage.json").write_text(json.dumps(summary, indent=2))
           print(json.dumps(summary, indent=2))
-          if missing or not scanned:
+          if missing or unexpected or not scanned:
               raise SystemExit("Incomplete vulnerability scan coverage")
           if findings:
               raise SystemExit("Resolved dependency vulnerabilities reported")
