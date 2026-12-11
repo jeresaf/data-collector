@@ -36,7 +36,20 @@ jobs:
           for attempt in 1 2 3; do
             log="$RUNNER_TEMP/maven-security/resolve-$attempt.log"
             status=0
-            mvn -B -ntp -U org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom \
+            settings=()
+            if [ "$attempt" -gt 1 ]; then
+              # Maven Central's alternate HTTPS endpoints; no third-party repositories.
+              case "$attempt" in
+                2) endpoint=https://repo1.maven.org/maven2 ;;
+                3) endpoint=https://maven-central.storage-download.googleapis.com/maven2 ;;
+              esac
+              cat > "$RUNNER_TEMP/maven-security/central-settings.xml" <<EOF
+          <settings><mirrors><mirror><id>central-ci-alternate</id><url>$endpoint</url><mirrorOf>central</mirrorOf></mirror></mirrors></settings>
+          EOF
+              settings=(-s "$RUNNER_TEMP/maven-security/central-settings.xml")
+              echo "Retrying Central via $endpoint"
+            fi
+            mvn "${settings[@]}" -C -B -ntp -U org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom \
               -DincludeCompileScope=true -DincludeRuntimeScope=true \
               -DincludeProvidedScope=false -DincludeSystemScope=false \
               -DincludeTestScope=false -DoutputFormat=json 2>&1 | tee "$log" || status=$?
