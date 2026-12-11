@@ -141,10 +141,14 @@
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
         </dependency>
-        <!-- H2 Database for testing -->
+        <!-- Test-only H2 override: 2.4.240 has a cross-session CHECK IN regression
+             (H2 #4302/#4311), fixed in 2.5.250; use the subsequent security patch.
+             Retain the full schema and regression suite. Remove this override when
+             the Spring Boot BOM manages a qualified fixed version. -->
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
+            <version>2.5.252</version>
             <scope>test</scope>
         </dependency>
 
