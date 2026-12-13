@@ -2503,10 +2503,10 @@ class OpenRosaRealHttpIntegrationTest {
         // an issuance endpoint. The explicit registry must be separate.
         var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         var keyId = "explicit-synthetic-" + UUID.randomUUID();
-        var fields = candidate.manifest().rules().stream().map(rule ->
-                new org.odk.platform.service.SignedMappingGrantVerifier.FieldRule(rule.targetPath(),
+        var fields = candidate.manifest().rules().stream().map(mappingRule ->
+                new org.odk.platform.service.SignedMappingGrantVerifier.FieldRule(mappingRule.targetPath(),
                         org.odk.platform.service.SignedMappingGrantVerifier.NativeType.valueOf(
-                                rule.type().name()))).toList();
+                                mappingRule.type().name()))).toList();
         var identity = new org.odk.platform.service.SignedMappingGrantVerifier.Grant(
                 UUID.randomUUID(), TEST_PROJECT_ID, work, rec, candidate.sourceSubmissionId(),
                 candidate.targetFormVersionId(), candidate.originalReviewerId(),
