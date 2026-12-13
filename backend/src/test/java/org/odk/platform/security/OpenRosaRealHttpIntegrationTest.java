@@ -2424,7 +2424,6 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(200, status.statusCode(), status.body());
         assertEquals("EXTERNAL_CONSENT_ATTESTATION_ONLY_NO_GRANT", mapper.readTree(status.body()).get("state").asText());
         UUID rec = UUID.fromString(f.recommendationId());
-        UUID work = UUID.fromString(f.workId());
         var authorizationScope = mapper.treeToValue(scope,
                 org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope.class);
         var candidate = explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
