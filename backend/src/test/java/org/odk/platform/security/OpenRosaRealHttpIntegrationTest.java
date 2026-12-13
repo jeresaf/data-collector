@@ -2332,6 +2332,32 @@ class OpenRosaRealHttpIntegrationTest {
         assertTrue(noIssue.statusCode() == 404 || noIssue.statusCode() == 405);
     }
 
+    // Direct invocation of this internal service has no servlet request
+    // security context. Use the real JWT authentication filter with the
+    // fixture's actual signed token, and restore the caller's context even
+    // on denial. Do not fabricate a privileged principal or bypass policy.
+    private org.odk.platform.service.ExplicitMappingAuthorizationContextService.Candidate
+            inspectExplicitAuthorizationAsWebUser(UUID project, UUID work, UUID recommendation,
+                    String auth, org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope scope)
+                    throws Exception {
+        var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        if (auth != null) request.addHeader("Authorization", auth);
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+        var result = new java.util.concurrent.atomic.AtomicReference<
+                org.odk.platform.service.ExplicitMappingAuthorizationContextService.Candidate>();
+        try {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(
+                    org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
+            new JwtAuthenticationFilter(jwtService, userDetailsService).doFilter(request, response,
+                    (req, res) -> result.set(explicitAuthorizationContext.inspect(
+                            project, work, recommendation, auth, scope)));
+            return java.util.Objects.requireNonNull(result.get(), "Internal inspection did not execute");
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
+        }
+    }
+
     @Test
     void u06ExplicitInspectionReusesIndependentReviewerAndExactScope() throws Exception {
         var f = m3d4b2bFixture();
@@ -2426,7 +2452,12 @@ class OpenRosaRealHttpIntegrationTest {
         UUID rec = UUID.fromString(f.recommendationId());
         var authorizationScope = mapper.treeToValue(scope,
                 org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope.class);
-        var candidate = explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+        // A Bearer header alone is insufficient without authentication.
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN,
+                assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                        explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                                f.signerToken(), authorizationScope)).getStatusCode());
+        var candidate = inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                 f.signerToken(), authorizationScope);
         UUID actor = jdbcTemplate.queryForObject(
                 "SELECT assigned_app_user_id FROM record_work_items WHERE id=?", UUID.class, work);
@@ -2440,13 +2471,13 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(candidate.canFinalize());
         assertFalse(candidate.canSubmit());
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                         f.reviewerToken(), authorizationScope));
         try {
             jdbcTemplate.update("UPDATE submissions SET submitted_by_id=NULL WHERE id=?",
                     candidate.sourceSubmissionId());
             assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                    explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                    inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                             f.signerToken(), authorizationScope));
         } finally {
             jdbcTemplate.update("UPDATE submissions SET submitted_by_id=? WHERE id=?",
@@ -2455,12 +2486,12 @@ class OpenRosaRealHttpIntegrationTest {
         try {
             jdbcTemplate.update("UPDATE app_users SET is_active=FALSE WHERE id=?", actor);
             assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                    explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                    inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                             f.signerToken(), authorizationScope));
         } finally {
             jdbcTemplate.update("UPDATE app_users SET is_active=TRUE WHERE id=?", actor);
         }
-        assertEquals(actor, explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+        assertEquals(actor, inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                 f.signerToken(), authorizationScope).intendedActorId());
         try {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
@@ -2479,7 +2510,7 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals("WITHDRAWN_NO_GRANT", mapper.readTree(m3d4b2Post(consentUrl + "/inspect",
                 f.signerToken(), scope.toString()).body()).get("state").asText());
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                         f.signerToken(), authorizationScope));
         assertEquals(409, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
         var denial = mapper.createObjectNode();
