@@ -54,6 +54,26 @@ class ExplicitMappingAuthorizationEnvelopeTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
     }
 
+    @Test void canonicalVectorMatchesAndroidFraming() throws Exception {
+        var ids = java.util.stream.LongStream.rangeClosed(1, 10)
+                .mapToObj(n -> new UUID(0, n)).toList();
+        var typed = new SignedMappingGrantVerifier.Grant(ids.get(0), ids.get(1),
+                ids.get(2), ids.get(3), ids.get(4), ids.get(5), ids.get(6), ids.get(7),
+                "uuid:" + ids.get(9), A, B, C, D, "synthetic-key",
+                Instant.ofEpochSecond(1790000000), Instant.ofEpochSecond(1790000001),
+                Instant.ofEpochSecond(1790000060), List.of(new SignedMappingGrantVerifier.FieldRule(
+                        "/data/renamed", SignedMappingGrantVerifier.NativeType.TEXT)));
+        var explicit = new ExplicitMappingManifest(ids.get(2), ids.get(4), ids.get(5), B, C,
+                List.of(new ExplicitMappingManifest.FieldRule("/data/former", "/data/renamed",
+                        ExplicitMappingManifest.ScalarType.TEXT)));
+        var scope = new ExplicitMappingAuthorizationEnvelope.Scope(typed, explicit, ids.get(8),
+                E, F, Instant.ofEpochSecond(1790000120));
+        byte[] bytes = ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope);
+        assertEquals(1074, bytes.length);
+        assertEquals("3c258bd81c8eaa65293caaceb9d6a4de7123ee2f703c5176eee28076f97669ed",
+                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+    }
+
     @Test void verifiesOnlyInertEvidenceAndNeverConveysRights() throws Exception {
         var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         var signed = new ExplicitMappingAuthorizationEnvelope.Envelope(scope(),
