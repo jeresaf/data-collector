@@ -3,8 +3,9 @@ package org.odk.platform.service;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.security.KeyFactory;
 import java.security.MessageDigest;
@@ -24,17 +25,36 @@ import java.util.UUID;
 public class ExplicitMappingAuthorizationRegistry {
     private final JdbcTemplate jdbc;
     private final ExplicitMappingAuthorizationContextService contexts;
+    private final PlatformTransactionManager transactions;
 
     private record Registered(String keyId, String canonicalHash, String signatureHash,
                               byte[] publicKey, Instant validFrom, Instant validUntil) { }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ExplicitMappingAuthorizationEnvelope.Evidence inspect(
             UUID project, UUID work, UUID recommendation, String authorization,
             ExplicitMappingConsentEvidenceService.Scope requested,
             ExplicitMappingAuthorizationEnvelope.Envelope envelope) {
         UUID id = envelope == null ? null : envelope.scope().identity().grantId();
         if (envelope == null || requested == null) return blocked(id, "BLOCKED_MISSING_EXPLICIT_CONTEXT");
+        try {
+            // Catch outside the transaction: nested service denials mark the
+            // transaction rollback-only and must not escape as commit errors.
+            var transaction = new TransactionTemplate(transactions);
+            transaction.setReadOnly(true);
+            transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            return java.util.Objects.requireNonNull(transaction.execute(status ->
+                    inspectSnapshot(project, work, recommendation, authorization, requested, envelope)));
+        } catch (Exception failure) {
+            return blocked(id, "BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE");
+        }
+    }
+
+    private ExplicitMappingAuthorizationEnvelope.Evidence inspectSnapshot(
+            UUID project, UUID work, UUID recommendation, String authorization,
+            ExplicitMappingConsentEvidenceService.Scope requested,
+            ExplicitMappingAuthorizationEnvelope.Envelope envelope) {
+        UUID id = envelope.scope().identity().grantId();
         try {
             // Independently rederive current source, actor, reviewer, native
             // schema, endorsement and consent evidence under the web principal.
@@ -92,10 +112,10 @@ public class ExplicitMappingAuthorizationRegistry {
                                 """, Integer.class, grantId, keyId, recommendation, recommendation);
                         return count == null || count != 0;
                     });
+        } catch (RuntimeException failure) {
+            throw failure;
         } catch (Exception failure) {
-            // Database, authentication, live-evidence and cryptographic errors
-            // cannot produce a positive result. No private diagnostics escape.
-            return blocked(id, "BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE");
+            throw new IllegalStateException("Explicit registry verification unavailable", failure);
         }
     }
 
