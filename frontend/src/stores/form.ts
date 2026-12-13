@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -64,7 +65,7 @@ export const useFormStore = defineStore('form', () => {
       forms.value = result
       return result
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch forms'
+      error.value = apiErrorMessage(err, 'Failed to fetch forms')
       throw err
     } finally {
       loading.value = false
@@ -78,7 +79,7 @@ export const useFormStore = defineStore('form', () => {
       const response = await api.get<Form>(`/projects/${projectId}/forms/${formId}`)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to fetch form'
+      error.value = apiErrorMessage(err, 'Failed to fetch form')
       throw err
     } finally {
       loading.value = false
@@ -93,7 +94,7 @@ export const useFormStore = defineStore('form', () => {
       forms.value.unshift(response.data)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to create form'
+      error.value = apiErrorMessage(err, 'Failed to create form')
       throw err
     } finally {
       loading.value = false
@@ -109,7 +110,7 @@ export const useFormStore = defineStore('form', () => {
       if (index !== -1) forms.value[index] = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to update form'
+      error.value = apiErrorMessage(err, 'Failed to update form')
       throw err
     } finally {
       loading.value = false
@@ -123,7 +124,7 @@ export const useFormStore = defineStore('form', () => {
       await api.delete(`/projects/${projectId}/forms/${formId}`)
       forms.value = forms.value.filter(f => f.id !== formId)
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to delete form'
+      error.value = apiErrorMessage(err, 'Failed to delete form')
       throw err
     } finally {
       loading.value = false
@@ -139,7 +140,7 @@ export const useFormStore = defineStore('form', () => {
       if (index !== -1) forms.value[index] = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to publish form'
+      error.value = apiErrorMessage(err, 'Failed to publish form')
       throw err
     } finally {
       loading.value = false
@@ -166,7 +167,7 @@ export const useFormStore = defineStore('form', () => {
         errors: [], warnings: [], info: []
       }
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to upload XForm XML'
+      error.value = apiErrorMessage(err, 'Failed to upload XForm XML')
       throw err
     } finally {
       loading.value = false

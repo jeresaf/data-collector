@@ -6,7 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.odk.platform.OdkPlatformApplication;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -93,8 +93,22 @@ class ReferenceDataControllerIntegrationTest {
                         projectId, districtsId, kampalaId).with(csrf()))
                 .andExpect(status().isNoContent());
 
+        mockMvc.perform(get("/api/projects/{projectId}/reference-lists/{listId}/items", projectId, districtsId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)));
+
         mockMvc.perform(delete("/api/projects/{projectId}/reference-lists/{listId}", projectId, regionsId).with(csrf()))
                 .andExpect(status().isNoContent());
+
+        // Deleting a parent list removes cross-list links but not the
+        // independently owned districts or their imported properties.
+        mockMvc.perform(get("/api/projects/{projectId}/reference-lists/{listId}/items", projectId, districtsId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[0].parents", hasSize(0)))
+                .andExpect(jsonPath("$[1].parents", hasSize(0)))
+                .andExpect(jsonPath("$[0].properties.code").value("WAK"))
+                .andExpect(jsonPath("$[1].properties.code").value("MUK"));
     }
 
     @Test

@@ -126,8 +126,7 @@ public class OpenRosaSubmissionService {
                             duplicate.get().getId(), multipartFiles);
                     return new Receipt(duplicate.get(), instanceId, envelope.deprecatedId() != null, detectSourceClient(request));
                 } catch (ResponseStatusException ex) {
-                    throw new IntakeException(HttpStatus.valueOf(ex.getStatusCode().value()),
-                            ex.getReason() == null ? "Protected replay denied" : ex.getReason());
+                    throw intakeFailure(ex, "Protected replay denied");
                 }
             }
             Map<String, Object> details = auditDetails(
@@ -166,20 +165,7 @@ public class OpenRosaSubmissionService {
             }
         }
 
-        final SubmissionXmlParser.ValidatedSubmission validated;
-        try {
-            Map<String, byte[]> datasets = new LinkedHashMap<>(
-                    externalDatasetService.loadActiveDatasetContents(formVersion.getId()));
-            datasets.putAll(
-                    entityListDatasetService.loadReferencedEntityDatasets(formVersion).datasets());
-            validated = xmlParser.parseAndValidate(
-                    formVersion.getXmlContent(), xmlContent, datasets);
-        } catch (RuntimeException e) {
-            throw new IntakeException(
-                    HttpStatus.BAD_REQUEST,
-                    "Submission validation failed: " + safeMessage(e),
-                    e);
-        }
+        SubmissionXmlParser.ValidatedSubmission validated = validateSubmission(formVersion, xmlContent);
 
         SubmissionProcessingService.ProcessedSubmission processed =
                 processingService.processValidatedSubmission(
@@ -216,8 +202,7 @@ public class OpenRosaSubmissionService {
                         projectId, appUser, original, formVersion,
                         request.getHeader("X-DataCollector-Work-Item-Id"));
             } catch (ResponseStatusException ex) {
-                throw new IntakeException(HttpStatus.valueOf(ex.getStatusCode().value()),
-                        ex.getReason() == null ? "Stale amendment work" : ex.getReason());
+                throw intakeFailure(ex, "Stale amendment work");
             }
         }
         UUID protectedAttempt;
@@ -226,8 +211,7 @@ public class OpenRosaSubmissionService {
                     instanceId, replacement, request.getHeader("X-DataCollector-Work-Item-Id"),
                     request.getHeader("X-DataCollector-Attempt-Id"), multipartFiles);
         } catch (ResponseStatusException ex) {
-            throw new IntakeException(HttpStatus.valueOf(ex.getStatusCode().value()),
-                    ex.getReason() == null ? "Protected submission denied" : ex.getReason());
+            throw intakeFailure(ex, "Protected submission denied");
         }
         Submission saved = replacement
                 ? replacementService.createReplacement(original, submission, envelope.deprecatedId())
@@ -262,8 +246,7 @@ public class OpenRosaSubmissionService {
                     formVersion, request.getHeader("X-DataCollector-Work-Item-Id"));
             if (protectedAttempt != null) recordWorkService.acceptProtectedAttempt(protectedAttempt, saved.getId());
         } catch (ResponseStatusException ex) {
-            throw new IntakeException(HttpStatus.valueOf(ex.getStatusCode().value()),
-                    ex.getReason() == null ? "Invalid work item" : ex.getReason());
+            throw intakeFailure(ex, "Invalid work item");
         }
 
         auditService.log(
@@ -274,6 +257,22 @@ public class OpenRosaSubmissionService {
                 eventDetails);
 
         return new Receipt(saved, instanceId, replacement, sourceClient);
+    }
+
+    private SubmissionXmlParser.ValidatedSubmission validateSubmission(FormVersion formVersion, String xmlContent) {
+        try {
+            Map<String, byte[]> datasets = new LinkedHashMap<>(
+                    externalDatasetService.loadActiveDatasetContents(formVersion.getId()));
+            datasets.putAll(
+                    entityListDatasetService.loadReferencedEntityDatasets(formVersion).datasets());
+            return xmlParser.parseAndValidate(
+                    formVersion.getXmlContent(), xmlContent, datasets);
+        } catch (RuntimeException e) {
+            throw new IntakeException(
+                    HttpStatus.BAD_REQUEST,
+                    "Submission validation failed: " + safeMessage(e),
+                    e);
+        }
     }
 
     private FormVersion resolveFormVersion(XForm form, String submittedVersion) {
@@ -364,6 +363,11 @@ public class OpenRosaSubmissionService {
         if (normalized.contains("enketo")) return "Enketo";
         if (openRosaVersion != null && !openRosaVersion.isBlank()) return "OpenRosa Client";
         return "Unknown";
+    }
+
+    private static IntakeException intakeFailure(ResponseStatusException ex, String fallback) {
+        return new IntakeException(HttpStatus.valueOf(ex.getStatusCode().value()),
+                ex.getReason() == null ? fallback : ex.getReason());
     }
 
     private String safeMessage(Exception e) {

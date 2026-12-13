@@ -12,11 +12,14 @@ import java.nio.charset.CodingErrorAction;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Versioned digest contract for the protected submission lifecycle.
@@ -30,6 +33,8 @@ public final class ProtectedSubmissionCommitment {
     private static final int MAX_MEDIA = 1_500_000;
     private static final long MAX_TOTAL = 12L * 1024 * 1024;
     private static final int MAX_PARTS = 64;
+    private static final Pattern MEDIA_NAME = Pattern.compile("[A-Za-z0-9._-]{1,255}");
+    private static final Pattern SHA256_HEX = Pattern.compile("[0-9a-f]{64}");
 
     private ProtectedSubmissionCommitment() {}
 
@@ -88,20 +93,20 @@ public final class ProtectedSubmissionCommitment {
             }
             xmlHash = HexFormat.of().formatHex(digest().digest(xmlBytes));
         } finally {
-            java.util.Arrays.fill(xmlBytes, (byte) 0);
+            Arrays.fill(xmlBytes, (byte) 0);
         }
         List<Part> parts = new ArrayList<>();
         long total = xmlSize;
         for (var entry : files.entrySet()) {
             String name = entry.getKey();
             if (XML.equals(name)) continue;
-            require(name != null && name.matches("[A-Za-z0-9._-]{1,255}") && !name.contains(".."));
+            require(validMediaName(name));
             List<MultipartFile> list = entry.getValue();
             require(list != null && list.size() == 1);
             MultipartFile part = list.get(0);
             require(part != null && name.equals(part.getName()) && name.equals(part.getOriginalFilename()));
             String mime = part.getContentType();
-            require("image/jpeg".equals(mime) || "image/png".equals(mime));
+            require(validMediaType(mime));
             long size = part.getSize();
             require(size > 0 && size <= MAX_MEDIA);
             total += size;
@@ -126,16 +131,15 @@ public final class ProtectedSubmissionCommitment {
     }
 
     private static String fromDigests(Binding binding, long xmlSize, String xmlHash, List<Part> parts) {
-        require(xmlSize > 0 && xmlSize <= MAX_XML && xmlHash != null && xmlHash.matches("[0-9a-f]{64}") &&
+        require(xmlSize > 0 && xmlSize <= MAX_XML && validSha256(xmlHash) &&
                 parts.size() <= MAX_PARTS);
         long total = xmlSize;
-        var names = new java.util.HashSet<String>();
+        var names = new HashSet<String>();
         for (Part part : parts) {
-            require(part.filename() != null && part.filename().matches("[A-Za-z0-9._-]{1,255}") &&
-                    !part.filename().contains("..") && names.add(part.filename()) &&
-                    ("image/jpeg".equals(part.mime()) || "image/png".equals(part.mime())) &&
+            require(validMediaName(part.filename()) && names.add(part.filename()) &&
+                    validMediaType(part.mime()) &&
                     part.bytes() > 0 && part.bytes() <= MAX_MEDIA &&
-                    part.sha256() != null && part.sha256().matches("[0-9a-f]{64}"));
+                    validSha256(part.sha256()));
             total += part.bytes();
             require(total <= MAX_TOTAL);
         }
@@ -159,6 +163,18 @@ public final class ProtectedSubmissionCommitment {
         return HexFormat.of().formatHex(commitment.digest());
     }
 
+    private static boolean validMediaName(String name) {
+        return name != null && MEDIA_NAME.matcher(name).matches() && !name.contains("..");
+    }
+
+    private static boolean validMediaType(String mime) {
+        return "image/jpeg".equals(mime) || "image/png".equals(mime);
+    }
+
+    private static boolean validSha256(String hash) {
+        return hash != null && SHA256_HEX.matcher(hash).matches();
+    }
+
     private static String hashBounded(MultipartFile part, long expected) throws IOException {
         MessageDigest hash = digest();
         byte[] buffer = new byte[8192];
@@ -173,7 +189,7 @@ public final class ProtectedSubmissionCommitment {
             require(count == expected);
             return HexFormat.of().formatHex(hash.digest());
         } finally {
-            java.util.Arrays.fill(buffer, (byte) 0);
+            Arrays.fill(buffer, (byte) 0);
         }
     }
 

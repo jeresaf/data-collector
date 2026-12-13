@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -264,7 +265,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to start session'
+      error.value = apiErrorMessage(err, 'Failed to start session')
       throw err
     } finally {
       loading.value = false
@@ -279,7 +280,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       currentSession.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to get session'
+      error.value = apiErrorMessage(err, 'Failed to get session')
       throw err
     } finally {
       loading.value = false
@@ -294,7 +295,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       currentScreen.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to get current screen'
+      error.value = apiErrorMessage(err, 'Failed to get current screen')
       throw err
     } finally {
       loading.value = false
@@ -317,7 +318,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       // Required/constraint failures are field-level validation errors and are
       // rendered beside the control by WebFormView.
       if (err.response?.status !== 400) {
-        error.value = err.response?.data?.message || err.response?.data?.error || 'Failed to save answer'
+        error.value = apiErrorMessage(err, 'Failed to save answer', true)
       }
       throw err
     }
@@ -338,7 +339,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to navigate next'
+      error.value = apiErrorMessage(err, 'Failed to navigate next')
       throw err
     } finally {
       loading.value = false
@@ -360,7 +361,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to navigate previous'
+      error.value = apiErrorMessage(err, 'Failed to navigate previous')
       throw err
     } finally {
       loading.value = false
@@ -382,7 +383,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to descend into repeat'
+      error.value = apiErrorMessage(err, 'Failed to descend into repeat')
       throw err
     } finally {
       loading.value = false
@@ -404,7 +405,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to create new repeat'
+      error.value = apiErrorMessage(err, 'Failed to create new repeat')
       throw err
     } finally {
       loading.value = false
@@ -426,7 +427,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to delete repeat'
+      error.value = apiErrorMessage(err, 'Failed to delete repeat')
       throw err
     } finally {
       loading.value = false
@@ -453,7 +454,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || err.response?.data?.error || 'Failed to leave field-list group'
+      error.value = apiErrorMessage(err, 'Failed to leave field-list group', true)
       throw err
     } finally {
       loading.value = false
@@ -475,7 +476,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       }
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || err.response?.data?.error || 'Failed to leave field-list group'
+      error.value = apiErrorMessage(err, 'Failed to leave field-list group', true)
       throw err
     } finally {
       loading.value = false
@@ -509,7 +510,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       if (response && response.success === false) {
         return response
       }
-      error.value = err.response?.data?.message || 'Failed to finalize session'
+      error.value = apiErrorMessage(err, 'Failed to finalize session')
       throw err
     } finally {
       loading.value = false
@@ -524,7 +525,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       currentSession.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to save draft'
+      error.value = apiErrorMessage(err, 'Failed to save draft')
       throw err
     } finally {
       loading.value = false
@@ -538,7 +539,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       const response = await api.post<AttachmentResponse>(`/web/sessions/${sessionId}/attachments`, request)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to upload attachment'
+      error.value = apiErrorMessage(err, 'Failed to upload attachment')
       throw err
     } finally {
       loading.value = false
@@ -552,7 +553,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       const response = await api.post<ValidationResponse>(`/web/sessions/${sessionId}/validate`)
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to validate form'
+      error.value = apiErrorMessage(err, 'Failed to validate form')
       throw err
     } finally {
       loading.value = false
@@ -567,7 +568,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       formDefinition.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to get form definition'
+      error.value = apiErrorMessage(err, 'Failed to get form definition')
       throw err
     } finally {
       loading.value = false
@@ -583,7 +584,7 @@ export const useWebFormStore = defineStore('webForm', () => {
       currentScreen.value = null
       progress.value = null
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to delete session'
+      error.value = apiErrorMessage(err, 'Failed to delete session')
       throw err
     } finally {
       loading.value = false
