@@ -1164,7 +1164,12 @@ public class WebFormRuntimeService {
             }
         }
         
-        // Delete from database (cascade will handle answers and attachments)
+        // Delete dependent managed entities in foreign-key order. The database
+        // cascade is a safety net, not a substitute for persistence-context consistency.
+        attachmentRepository.deleteAll(attachments);
+        attachmentRepository.flush();
+        answerRepository.deleteBySessionId(sessionId);
+        answerRepository.flush();
         sessionRepository.delete(session);
     }
 }

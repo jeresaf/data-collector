@@ -21,6 +21,7 @@ import java.io.InputStream;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -88,24 +89,7 @@ public class SubmissionAttachmentService {
             SubmissionAnswer linkedAnswer =
                     resolveLinkedAnswer(submission.getId(), fileName);
 
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("originalFileName", fileName);
-            metadata.put("referencedInAnswers", linkedAnswer != null);
-            metadata.put(
-                    "referencedInXml",
-                    submissionXml != null && submissionXml.contains(fileName));
-
-            if (linkedAnswer != null) {
-                metadata.put("answerId", linkedAnswer.getId().toString());
-                metadata.put("answerPath", linkedAnswer.getPath());
-                metadata.put("answerName", linkedAnswer.getFieldName());
-                if (linkedAnswer.getRepeatPath() != null) {
-                    metadata.put("repeatPath", linkedAnswer.getRepeatPath());
-                }
-                if (linkedAnswer.getRepeatIndex() != null) {
-                    metadata.put("repeatIndex", linkedAnswer.getRepeatIndex());
-                }
-            }
+            Map<String, Object> metadata = attachmentMetadata(fileName, submissionXml, linkedAnswer);
 
             SubmissionAttachment attachment = SubmissionAttachment.builder()
                     .submission(submission)
@@ -129,6 +113,29 @@ public class SubmissionAttachmentService {
             }
             throw ex;
         }
+    }
+
+    private Map<String, Object> attachmentMetadata(String fileName, String submissionXml,
+                                                   SubmissionAnswer linkedAnswer) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("originalFileName", fileName);
+        metadata.put("referencedInAnswers", linkedAnswer != null);
+        metadata.put(
+                "referencedInXml",
+                submissionXml != null && submissionXml.contains(fileName));
+
+        if (linkedAnswer != null) {
+            metadata.put("answerId", linkedAnswer.getId().toString());
+            metadata.put("answerPath", linkedAnswer.getPath());
+            metadata.put("answerName", linkedAnswer.getFieldName());
+            if (linkedAnswer.getRepeatPath() != null) {
+                metadata.put("repeatPath", linkedAnswer.getRepeatPath());
+            }
+            if (linkedAnswer.getRepeatIndex() != null) {
+                metadata.put("repeatIndex", linkedAnswer.getRepeatIndex());
+            }
+        }
+        return metadata;
     }
 
     private void registerLegacyRollback(Path target) {
@@ -208,11 +215,7 @@ public class SubmissionAttachmentService {
                 }
             }
 
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest.digest()) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.toString();
+            return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }

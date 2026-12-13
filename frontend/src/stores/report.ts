@@ -1,3 +1,4 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/services/api'
@@ -114,7 +115,7 @@ export const useReportStore = defineStore('report', () => {
       definitions.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to load reports'
+      error.value = apiErrorMessage(err, 'Failed to load reports')
       throw err
     } finally {
       loading.value = false
@@ -161,7 +162,7 @@ export const useReportStore = defineStore('report', () => {
       result.value = response.data
       return response.data
     } catch (err: any) {
-      error.value = err.response?.data?.message || 'Failed to run report'
+      error.value = apiErrorMessage(err, 'Failed to run report')
       throw err
     } finally {
       loading.value = false

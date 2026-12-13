@@ -1,10 +1,15 @@
+import { apiErrorMessage } from '@/services/apiError'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import api, {
+import api from '@/services/api'
+import {
   ACCESS_TOKEN_STORAGE_KEY,
   AUTH_USER_STORAGE_KEY,
   REFRESH_TOKEN_STORAGE_KEY,
-} from '@/services/api'
+  clearStoredAuth,
+} from '@/services/sessionStorage'
+
+export { clearStoredAuth } from '@/services/sessionStorage'
 
 export interface AuthUser {
   id: string
@@ -51,12 +56,6 @@ export function hasStoredAccessToken(): boolean {
   return Boolean(localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY))
 }
 
-export function clearStoredAuth(): void {
-  localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY)
-  localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY)
-  localStorage.removeItem(AUTH_USER_STORAGE_KEY)
-}
-
 export const useAuthStore = defineStore('auth', () => {
   const accessToken = ref<string | null>(
     localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY),
@@ -73,6 +72,10 @@ export const useAuthStore = defineStore('auth', () => {
     () => user.value?.fullName || user.value?.username || '',
   )
 
+  function storeUser(currentUser: AuthUser): void {
+    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(currentUser))
+  }
+
   function persistSession(response: LoginResponse): void {
     const normalizedUser = normalizeUser(response.userInfo)
 
@@ -82,7 +85,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, response.accessToken)
     localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, response.refreshToken)
-    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(normalizedUser))
+    storeUser(normalizedUser)
   }
 
   function clearSession(): void {
@@ -108,9 +111,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err: any) {
       clearSession()
       error.value =
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        'Unable to sign in. Check your username and password.'
+        apiErrorMessage(err, 'Unable to sign in. Check your username and password.', true)
       throw err
     } finally {
       loading.value = false
@@ -122,7 +123,7 @@ export const useAuthStore = defineStore('auth', () => {
     const currentUser = normalizeUser(response.data)
 
     user.value = currentUser
-    localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(currentUser))
+    storeUser(currentUser)
 
     return currentUser
   }

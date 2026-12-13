@@ -1,0 +1,83 @@
+name: Dependency security assessment
+
+on:
+  pull_request:
+    branches: [development, feature/post-u08-code-consolidation]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [development]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-audit:
+    name: Frontend locked dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Pin candidate npm audit toolchain
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          test "$(npm --version)" = 11.21.3
+      - name: Audit full and production dependency graphs
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          mkdir -p dependency-audit
+          full_status=0
+          prod_status=0
+          npm audit --package-lock-only --audit-level=high --json > dependency-audit/full.json || full_status=$?
+          npm audit --package-lock-only --omit=dev --audit-level=high --json > dependency-audit/production.json || prod_status=$?
+          node - <<'JS'
+          const fs = require('node:fs')
+          for (const kind of ['full', 'production']) {
+            const report = JSON.parse(fs.readFileSync('dependency-audit/' + kind + '.json', 'utf8'))
+            if (report.error || !report.metadata?.vulnerabilities || !report.vulnerabilities) {
+              throw new Error('Incomplete npm audit: ' + kind)
+            }
+            console.log(kind + ': ' + JSON.stringify(report.metadata.vulnerabilities))
+            if (report.metadata.vulnerabilities.high > 0 || report.metadata.vulnerabilities.critical > 0) {
+              process.exitCode = 1
+            }
+          }
+          JS
+          test "$full_status" = 0
+          test "$prod_status" = 0
+      - name: Retain detailed audit evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: frontend-dependency-audit
+          path: frontend/dependency-audit/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  backend-audit:
+    name: Maven dependency vulnerability scan
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@c7c7bcb0773cc4678a674ada03a66cc5c4325476 # v2.6.0
+    with:
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      scan-args: |
+        --lockfile=backend/pom.xml
+      upload-sarif: false
+      fail-on-vuln: true
+      runs-on: ubuntu-24.04

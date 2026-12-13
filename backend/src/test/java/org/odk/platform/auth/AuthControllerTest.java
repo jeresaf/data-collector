@@ -4,9 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.http.MediaType;
 import org.springframework.data.jpa.mapping.JpaMetamodelMappingContext;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -43,22 +43,22 @@ class AuthControllerTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @MockBean
+    @MockitoBean
     private AuthenticationManager authenticationManager;
 
-    @MockBean
+    @MockitoBean
     private org.odk.platform.security.JwtService jwtService;
 
-    @MockBean
+    @MockitoBean
     private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
 
-    @MockBean
+    @MockitoBean
     private org.odk.platform.repository.UserRepository userRepository;
 
-    @MockBean
+    @MockitoBean
     private org.odk.platform.repository.RefreshTokenRepository refreshTokenRepository;
 
-    @MockBean
+    @MockitoBean
     private org.odk.platform.audit.AuditService auditService;
 
     /**
@@ -66,7 +66,7 @@ class AuthControllerTest {
      * Mock the unrelated OpenRosa filter so @WebMvcTest does not try to
      * construct its real PasswordEncoder-dependent security infrastructure.
      */
-    @MockBean
+    @MockitoBean
     private org.odk.platform.security.OpenRosaBasicAuthFilter openRosaBasicAuthFilter;
 
     /**
@@ -76,7 +76,7 @@ class AuthControllerTest {
      *
      * Mock the mapping context instead of loading JPA into this controller slice.
      */
-    @MockBean(name = "jpaMappingContext")
+    @MockitoBean(name = "jpaMappingContext")
     private JpaMetamodelMappingContext jpaMappingContext;
 
     @Test

@@ -99,7 +99,14 @@ public class ReferenceDataService {
     public void deleteList(UUID projectId, UUID listId) {
         ReferenceList list = requireList(projectId, listId);
         String name = list.getName();
+        // Query the owning side: the inverse collection may have been loaded
+        // before items were created in this same persistence context.
+        for (ReferenceItem item : itemRepository.findByReferenceListIdOrderBySortOrderAscLabelAsc(listId)) {
+            removeItem(list, item);
+        }
+        list.getItems().clear();
         listRepository.delete(list);
+        listRepository.flush();
         auditReferenceChange(projectId, listId, name, "LIST_DELETED", null);
     }
 
@@ -156,8 +163,30 @@ public class ReferenceDataService {
         ReferenceList list = requireList(projectId, listId);
         ReferenceItem item = requireItem(listId, itemId);
         String itemKey = item.getItemKey();
-        itemRepository.delete(item);
+        removeItem(list, item);
         auditReferenceChange(projectId, listId, list.getName(), "ITEM_DELETED", itemKey);
+    }
+
+    private void removeItem(ReferenceList list, ReferenceItem item) {
+        UUID itemId = item.getId();
+        // Delete both directions of relationships, including cross-list links,
+        // while the referenced item is still managed.
+        relationshipRepository.deleteByChildItemId(itemId);
+        relationshipRepository.deleteByParentItemId(itemId);
+        relationshipRepository.flush();
+
+        // Properties are also persisted independently of the inverse collection.
+        // Remove every owning-side row, even when that collection was loaded
+        // before an import or property replacement.
+        List<ReferenceItemProperty> properties =
+                propertyRepository.findByReferenceItemIdOrderByPropertyNameAsc(itemId);
+        item.getProperties().clear();
+        propertyRepository.deleteAll(properties);
+        propertyRepository.flush();
+
+        list.getItems().removeIf(existing -> itemId.equals(existing.getId()));
+        itemRepository.delete(item);
+        itemRepository.flush();
     }
 
     @Transactional
