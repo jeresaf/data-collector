@@ -75,6 +75,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private org.odk.platform.security.JwtService jwtService;
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
+    @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2423,6 +2424,45 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(200, status.statusCode(), status.body());
         assertEquals("EXTERNAL_CONSENT_ATTESTATION_ONLY_NO_GRANT", mapper.readTree(status.body()).get("state").asText());
         UUID rec = UUID.fromString(f.recommendationId());
+        UUID work = UUID.fromString(f.workId());
+        var authorizationScope = mapper.treeToValue(scope,
+                org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope.class);
+        var candidate = explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                f.signerToken(), authorizationScope);
+        UUID actor = jdbcTemplate.queryForObject(
+                "SELECT assigned_app_user_id FROM record_work_items WHERE id=?", UUID.class, work);
+        assertEquals(actor, candidate.intendedActorId());
+        assertEquals(f.recommendationSha256(), candidate.recommendationSha256());
+        assertEquals(consentEvidence.get("evidenceSha256").asText(), candidate.consentEvidenceSha256());
+        assertEquals(expiry, candidate.consentExpiresAt().getEpochSecond());
+        assertFalse(candidate.canReadHistoricalAnswers());
+        assertFalse(candidate.canIssueGrant());
+        assertFalse(candidate.canTransfer());
+        assertFalse(candidate.canFinalize());
+        assertFalse(candidate.canSubmit());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                        f.reviewerToken(), authorizationScope));
+        try {
+            jdbcTemplate.update("UPDATE submissions SET submitted_by_id=NULL WHERE id=?",
+                    candidate.sourceSubmissionId());
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                    explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                            f.signerToken(), authorizationScope));
+        } finally {
+            jdbcTemplate.update("UPDATE submissions SET submitted_by_id=? WHERE id=?",
+                    actor, candidate.sourceSubmissionId());
+        }
+        try {
+            jdbcTemplate.update("UPDATE app_users SET is_active=FALSE WHERE id=?", actor);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                    explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                            f.signerToken(), authorizationScope));
+        } finally {
+            jdbcTemplate.update("UPDATE app_users SET is_active=TRUE WHERE id=?", actor);
+        }
+        assertEquals(actor, explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                f.signerToken(), authorizationScope).intendedActorId());
         try {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
                     "0".repeat(64), rec);
@@ -2439,6 +2479,9 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(withdrawn.body(), m3d4b2Post(consentUrl + "/withdraw", f.signerToken(), withdrawal.toString()).body());
         assertEquals("WITHDRAWN_NO_GRANT", mapper.readTree(m3d4b2Post(consentUrl + "/inspect",
                 f.signerToken(), scope.toString()).body()).get("state").asText());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                        f.signerToken(), authorizationScope));
         assertEquals(409, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
         var denial = mapper.createObjectNode();
         denial.put("clientRequestId", "explicit-veto-" + UUID.randomUUID());
