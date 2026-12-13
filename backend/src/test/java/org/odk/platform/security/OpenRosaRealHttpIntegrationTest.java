@@ -76,6 +76,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.security.JwtService jwtService;
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
+    @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2340,18 +2341,22 @@ class OpenRosaRealHttpIntegrationTest {
             inspectExplicitAuthorizationAsWebUser(UUID project, UUID work, UUID recommendation,
                     String auth, org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope scope)
                     throws Exception {
+        return withWebAuthentication(auth, () -> explicitAuthorizationContext.inspect(
+                project, work, recommendation, auth, scope));
+    }
+
+    private <T> T withWebAuthentication(String auth, java.util.function.Supplier<T> operation)
+            throws Exception {
         var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
         var request = new org.springframework.mock.web.MockHttpServletRequest();
         if (auth != null) request.addHeader("Authorization", auth);
         var response = new org.springframework.mock.web.MockHttpServletResponse();
-        var result = new java.util.concurrent.atomic.AtomicReference<
-                org.odk.platform.service.ExplicitMappingAuthorizationContextService.Candidate>();
+        var result = new java.util.concurrent.atomic.AtomicReference<T>();
         try {
             org.springframework.security.core.context.SecurityContextHolder.setContext(
                     org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
             new JwtAuthenticationFilter(jwtService, userDetailsService).doFilter(request, response,
-                    (req, res) -> result.set(explicitAuthorizationContext.inspect(
-                            project, work, recommendation, auth, scope)));
+                    (req, res) -> result.set(operation.get()));
             return java.util.Objects.requireNonNull(result.get(), "Internal inspection did not execute");
         } finally {
             org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
@@ -2493,6 +2498,86 @@ class OpenRosaRealHttpIntegrationTest {
         }
         assertEquals(actor, inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                 f.signerToken(), authorizationScope).intendedActorId());
+
+        // Synthetic signing only: never enroll a production key or expose
+        // an issuance endpoint. The explicit registry must be separate.
+        var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var keyId = "explicit-synthetic-" + UUID.randomUUID();
+        var fields = candidate.manifest().rules().stream().map(rule ->
+                new org.odk.platform.service.SignedMappingGrantVerifier.FieldRule(rule.targetPath(),
+                        org.odk.platform.service.SignedMappingGrantVerifier.NativeType.valueOf(
+                                rule.type().name()))).toList();
+        var identity = new org.odk.platform.service.SignedMappingGrantVerifier.Grant(
+                UUID.randomUUID(), TEST_PROJECT_ID, work, rec, candidate.sourceSubmissionId(),
+                candidate.targetFormVersionId(), candidate.originalReviewerId(),
+                candidate.independentSignerId(), candidate.sourceInstanceId(), candidate.sourceXmlSha256(),
+                candidate.manifest().sourceXFormSha256(), candidate.manifest().targetXFormSha256(),
+                candidate.recommendationSha256(), keyId, clock.minusSeconds(5),
+                clock.minusSeconds(5), clock.plusSeconds(120), fields);
+        var explicitScope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Scope(
+                identity, candidate.manifest(), actor, candidate.endorsementSha256(),
+                candidate.consentEvidenceSha256(), candidate.consentExpiresAt());
+        var keyPair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] canonical = org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.canonicalBytes(explicitScope);
+        var signing = java.security.Signature.getInstance("Ed25519");
+        signing.initSign(keyPair.getPrivate());
+        signing.update(canonical);
+        byte[] signature = signing.sign();
+        var envelope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope(
+                explicitScope, Base64.getUrlEncoder().withoutPadding().encodeToString(signature));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Evidence>
+                verifyExplicit = () -> explicitAuthorizationRegistry.inspect(TEST_PROJECT_ID, work, rec,
+                        f.signerToken(), authorizationScope, envelope);
+        assertEquals("BLOCKED_UNREGISTERED_EXPLICIT_ENVELOPE",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_trust_keys
+                (key_id, project_id, public_key_spki, valid_from, valid_until, registered_by)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, keyId, TEST_PROJECT_ID, keyPair.getPublic().getEncoded(),
+                java.sql.Timestamp.from(clock.minusSeconds(60)),
+                java.sql.Timestamp.from(clock.plusSeconds(3600)), candidate.independentSignerId());
+        assertEquals("BLOCKED_UNREGISTERED_EXPLICIT_ENVELOPE",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_explicit_grant_registry
+                (grant_id, recommendation_id, signing_key_id, canonical_envelope_sha256, signature_sha256)
+                VALUES (?, ?, ?, ?, ?)
+                """, identity.grantId(), rec, keyId, m3d4c2aHex(canonical), m3d4c2aHex(signature));
+        var verified = withWebAuthentication(f.signerToken(), verifyExplicit);
+        assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT", verified.state());
+        assertFalse(verified.canReadHistoricalAnswers());
+        assertFalse(verified.canIssueGrant());
+        assertFalse(verified.canTransfer());
+        assertFalse(verified.canFinalize());
+        assertFalse(verified.canSubmit());
+        assertEquals("BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE",
+                verifyExplicit.get().state());
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_grant_registry SET signature_sha256=? WHERE grant_id=?",
+                    "0".repeat(64), identity.grantId());
+            assertEquals("BLOCKED_EXPLICIT_REGISTRY_DRIFT",
+                    withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_grant_registry SET signature_sha256=? WHERE grant_id=?",
+                    m3d4c2aHex(signature), identity.grantId());
+        }
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, keyId, candidate.independentSignerId());
+        assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_explicit_grant_revocations (grant_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, identity.grantId(), candidate.independentSignerId());
+        assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        jdbcTemplate.update("DELETE FROM typed_mapping_explicit_grant_revocations WHERE grant_id=?", identity.grantId());
+        assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
         try {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
                     "0".repeat(64), rec);
@@ -2513,6 +2598,8 @@ class OpenRosaRealHttpIntegrationTest {
                 inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                         f.signerToken(), authorizationScope));
         assertEquals(409, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
+        assertEquals("BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
         var denial = mapper.createObjectNode();
         denial.put("clientRequestId", "explicit-veto-" + UUID.randomUUID());
         denial.put("reasonCode", "CONSENT_UNCLEAR");
