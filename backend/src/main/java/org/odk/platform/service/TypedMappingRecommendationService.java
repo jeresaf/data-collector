@@ -314,6 +314,18 @@ public class TypedMappingRecommendationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Recommendation has a final denial veto");
     }
 
+    // Package-internal, answer-free fingerprint projection for mobile evidence.
+    // Caller must independently establish mobile identity and assignment.
+    boolean matchesLiveFingerprints(SignedMappingGrantVerifier.Grant identity) {
+        var data = sourceData(identity.projectId(), identity.workId());
+        return data.sourceSubmissionId().equals(identity.sourceSubmissionId()) &&
+                data.targetFormVersionId().equals(identity.targetFormVersionId()) &&
+                data.sourceInstanceId().equals(identity.sourceInstanceId()) &&
+                sha256(data.sourceXml()).equals(identity.sourceXmlSha256()) &&
+                sha256(data.sourceXForm()).equals(identity.sourceXFormSha256()) &&
+                sha256(data.targetXForm()).equals(identity.targetXFormSha256());
+    }
+
     private SourceData sourceData(UUID projectId, UUID workId) {
         List<SourceData> matches = jdbc.query("""
                 SELECT w.source_submission_id, w.source_instance_id, w.target_form_version_id,
