@@ -79,6 +79,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
     @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
     @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
+    @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2543,49 +2544,6 @@ class OpenRosaRealHttpIntegrationTest {
         assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
                 () -> persistConsent.apply(syntheticVerifier)));
-        var withdrawReason = org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY;
-        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                withWebAuthentication(f.reviewerToken(), () -> verifiedConsent.withdraw(
-                        TEST_PROJECT_ID, work, rec, f.reviewerToken(), independentDigest, withdrawReason)));
-        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
-                () -> verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(),
-                        "9".repeat(64), withdrawReason)));
-        var verifiedWithdrawal = withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
-                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason));
-        assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
-                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
-        assertFalse(verifiedWithdrawal.canTransfer());
-        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
-        assertEquals(1, jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
-        assertEquals(1, jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?", Integer.class, rec));
-
-        // Production PostgreSQL migrations enforce append-only history.
-        // H2 is a disposable schema mirror and does not implement PL/pgSQL triggers.
-        String databaseProduct = jdbcTemplate.execute(
-                (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
-                        connection.getMetaData().getDatabaseProductName());
-        if ("PostgreSQL".equals(databaseProduct)) {
-            for (String table : List.of("typed_mapping_verified_consent",
-                    "typed_mapping_verified_consent_withdrawals")) {
-                for (String mutation : List.of(
-                        "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
-                        "DELETE FROM " + table + " WHERE recommendation_id=?")) {
-                    var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
-                            () -> jdbcTemplate.update(mutation, rec));
-                    assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
-                            rejected.toString());
-                }
-                var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
-                        () -> jdbcTemplate.execute("TRUNCATE TABLE " + table + " CASCADE"));
-                assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
-                        rejected.toString());
-                assertEquals(1, jdbcTemplate.queryForObject(
-                        "SELECT COUNT(*) FROM " + table + " WHERE recommendation_id=?", Integer.class, rec));
-            }
-        }
-
         // Synthetic signing only: never enroll a production key or expose
         // an issuance endpoint. The explicit registry must be separate.
         var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
@@ -2734,6 +2692,101 @@ class OpenRosaRealHttpIntegrationTest {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
                     "e".repeat(64), rec);
         }
+        // Rehearse consumption under the existing authenticated web policy.
+        // This is not a mobile authorization or historical-answer delivery test.
+        UUID consumptionRequest = UUID.randomUUID();
+        java.util.function.Function<UUID, org.odk.platform.service.ExplicitMappingConsumptionService.Receipt>
+                consume = requestId -> {
+                    try {
+                        return explicitConsumption.recordEvidenceConsumption(TEST_PROJECT_ID, work, rec,
+                                f.signerToken(), authorizationScope, envelope, requestId);
+                    } catch (RuntimeException ex) {
+                        throw ex;
+                    } catch (Exception ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        var consumptionRollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> consumptionRollback.execute(tx -> {
+            var receipt = consume.apply(consumptionRequest);
+            assertFalse(receipt.canReadHistoricalAnswers());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE receipt_id=?",
+                    Integer.class, receipt.receiptId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        // Withdrawal within a transaction must block consumption even before commit.
+        withWebAuthentication(f.signerToken(), () -> consumptionRollback.execute(tx -> {
+            verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest,
+                    org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY);
+            assertThrows(IllegalStateException.class, () -> consume.apply(consumptionRequest));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
+        var receipt = withWebAuthentication(f.signerToken(), () -> consume.apply(consumptionRequest));
+        assertEquals(identity.grantId(), receipt.grantId());
+        assertEquals(rec, receipt.recommendationId());
+        assertEquals(consumptionRequest, receipt.requestId());
+        assertFalse(receipt.canTransfer());
+        assertFalse(receipt.canSubmit());
+        assertFalse(receipt.canIssueGrant());
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> consume.apply(consumptionRequest)));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> consume.apply(UUID.randomUUID())));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        var withdrawReason = org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY;
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.reviewerToken(), () -> verifiedConsent.withdraw(
+                        TEST_PROJECT_ID, work, rec, f.reviewerToken(), independentDigest, withdrawReason)));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                        "9".repeat(64), withdrawReason)));
+        var verifiedWithdrawal = withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason));
+        assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
+        assertFalse(verifiedWithdrawal.canTransfer());
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?", Integer.class, rec));
+
+        // Production PostgreSQL migrations enforce append-only history.
+        // H2 is a disposable schema mirror and does not implement PL/pgSQL triggers.
+        String databaseProduct = jdbcTemplate.execute(
+                (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                        connection.getMetaData().getDatabaseProductName());
+        if ("PostgreSQL".equals(databaseProduct)) {
+            for (String table : List.of("typed_mapping_verified_consent",
+                    "typed_mapping_verified_consent_withdrawals")) {
+                for (String mutation : List.of(
+                        "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
+                        "DELETE FROM " + table + " WHERE recommendation_id=?")) {
+                    var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                            () -> jdbcTemplate.update(mutation, rec));
+                    assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                            rejected.toString());
+                }
+                var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                        () -> jdbcTemplate.execute("TRUNCATE TABLE " + table + " CASCADE"));
+                assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                        rejected.toString());
+                assertEquals(1, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM " + table + " WHERE recommendation_id=?", Integer.class, rec));
+            }
+        }
+
         var withdrawal = mapper.createObjectNode();
         withdrawal.put("consentEvidenceSha256", consentEvidence.get("evidenceSha256").asText());
         withdrawal.put("reason", "CONSENT_WITHDRAWN");
