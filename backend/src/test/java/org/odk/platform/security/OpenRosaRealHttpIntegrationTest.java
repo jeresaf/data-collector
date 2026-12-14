@@ -2718,6 +2718,50 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(mobileSignatureProof.canReadHistoricalAnswers());
         assertFalse(mobileSignatureProof.canTransfer());
         assertFalse(mobileSignatureProof.canSubmit());
+        // Recorded reviewers must retain their live project authority.
+        for (UUID recordedReviewer : List.of(identity.originalReviewerId(), identity.finalSignerId())) {
+            var membershipIds = jdbcTemplate.query("""
+                    SELECT id FROM project_members WHERE project_id=? AND user_id=? AND is_active=TRUE
+                    """, (rs, n) -> rs.getObject(1, UUID.class), TEST_PROJECT_ID, recordedReviewer);
+            assertFalse(membershipIds.isEmpty());
+            try {
+                for (UUID memberId : membershipIds)
+                    jdbcTemplate.update("UPDATE project_members SET is_active=FALSE WHERE id=?", memberId);
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, inspectMobileSignature).state());
+            } finally {
+                for (UUID memberId : membershipIds)
+                    jdbcTemplate.update("UPDATE project_members SET is_active=TRUE WHERE id=?", memberId);
+            }
+            assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        }
+        String canonicalProposalBeforeDrift = jdbcTemplate.queryForObject(
+                "SELECT manifest_canonical FROM typed_mapping_explicit_proposals WHERE recommendation_id=?",
+                String.class, rec);
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_proposals SET manifest_canonical=? WHERE recommendation_id=?",
+                    canonicalProposalBeforeDrift + " ", rec);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_proposals SET manifest_canonical=? WHERE recommendation_id=?",
+                    canonicalProposalBeforeDrift, rec);
+        }
+        String recordedRequestBeforeDrift = jdbcTemplate.queryForObject(
+                "SELECT client_request_id FROM typed_mapping_review_recommendations WHERE id=?", String.class, rec);
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_review_recommendations SET client_request_id=? WHERE id=?",
+                    "synthetic-drift-" + UUID.randomUUID(), rec);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_review_recommendations SET client_request_id=? WHERE id=?",
+                    recordedRequestBeforeDrift, rec);
+        }
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+
         // Change live XML without changing its registered fingerprint.
         UUID historicVersionForDrift = jdbcTemplate.queryForObject(
                 "SELECT source_form_version_id FROM record_work_items WHERE id=?", UUID.class, work);
