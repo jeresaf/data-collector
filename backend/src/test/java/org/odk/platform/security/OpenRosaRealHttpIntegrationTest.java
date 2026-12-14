@@ -72,7 +72,6 @@ class OpenRosaRealHttpIntegrationTest {
 
     @LocalServerPort private int port;
     @Autowired private JdbcTemplate jdbcTemplate;
-    @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private org.odk.platform.security.JwtService jwtService;
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
