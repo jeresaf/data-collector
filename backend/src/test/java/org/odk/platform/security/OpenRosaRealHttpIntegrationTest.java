@@ -2390,20 +2390,26 @@ class OpenRosaRealHttpIntegrationTest {
 
     @Test
     void u06ExplicitInspectionReusesIndependentReviewerAndExactScope() throws Exception {
-        exerciseExplicitConsumption(false, false);
+        exerciseExplicitConsumption(false, false, false);
     }
 
     @Test
     void u06CommittedMobileV2ConsumptionExcludesCompetingV1() throws Exception {
-        exerciseExplicitConsumption(true, false);
+        exerciseExplicitConsumption(true, false, false);
     }
 
     @Test
     void u06CommittedConsentWithdrawalExcludesCompetingMobileV2() throws Exception {
-        exerciseExplicitConsumption(false, true);
+        exerciseExplicitConsumption(false, true, false);
     }
 
-    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins) throws Exception {
+    @Test
+    void u06CommittedKeyRevocationExcludesCompetingMobileV2() throws Exception {
+        exerciseExplicitConsumption(false, false, true);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
+                                             boolean keyRevocationWins) throws Exception {
         var f = m3d4b2bFixture();
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         String base = m3d4b2b2bNativeUrl(f);
@@ -2712,6 +2718,61 @@ class OpenRosaRealHttpIntegrationTest {
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> withWebAuthentication(f.signerToken(), inspectV2));
         UUID v2Request = UUID.randomUUID();
+        if (keyRevocationWins) {
+            String database = jdbcTemplate.execute(
+                    (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                            connection.getMetaData().getDatabaseProductName());
+            var revocationInserted = new java.util.concurrent.CountDownLatch(1);
+            var consumerEntered = new java.util.concurrent.CountDownLatch(1);
+            var releaseRevocation = new java.util.concurrent.CountDownLatch(1);
+            var revocationPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var revoker = revocationPool.submit(() -> rollback.execute(tx -> {
+                    // PostgreSQL must acquire the key lock through V20 itself.
+                    // H2 has no PL/pgSQL trigger; simulate the same lock protocol.
+                    if (!"PostgreSQL".equals(database)) {
+                        assertEquals(keyId, jdbcTemplate.queryForObject(
+                                "SELECT key_id FROM typed_mapping_trust_keys WHERE key_id=? FOR UPDATE",
+                                String.class, keyId));
+                    }
+                    assertEquals(1, jdbcTemplate.update("""
+                            INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                            VALUES (?, ?, 'SECURITY')
+                            """, keyId, candidate.independentSignerId()));
+                    revocationInserted.countDown();
+                    try {
+                        assertTrue(releaseRevocation.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                    return Boolean.TRUE;
+                }));
+                assertTrue(revocationInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+                var consumer = revocationPool.submit(() -> withMobileAuthentication(authorization, () -> {
+                    consumerEntered.countDown();
+                    assertThrows(IllegalStateException.class,
+                            () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+                    return Boolean.TRUE;
+                }));
+                assertTrue(consumerEntered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                releaseRevocation.countDown();
+                assertTrue(revoker.get(30, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(consumer.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            } finally {
+                releaseRevocation.countDown();
+                revocationPool.shutdownNow();
+                assertTrue(revocationPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?", Integer.class, keyId));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectV2).state());
+            return;
+        }
         if (withdrawalWins) {
             var withdrawalInserted = new java.util.concurrent.CountDownLatch(1);
             var consumerEntered = new java.util.concurrent.CountDownLatch(1);
