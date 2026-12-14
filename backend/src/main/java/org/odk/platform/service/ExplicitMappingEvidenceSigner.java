@@ -39,15 +39,13 @@ public final class ExplicitMappingEvidenceSigner {
                 throws GeneralSecurityException;
     }
 
-    static ExplicitMappingAuthorizationEnvelope.Envelope signEvidence(
+    static ExplicitMappingAuthorizationEnvelope.Scope deriveScope(
             ExplicitMappingAuthorizationContextService.Candidate candidate,
-            KeyScope key, Instant now, Duration lifetime, Custody custody)
-            throws GeneralSecurityException {
+            KeyScope key, Instant now, Duration lifetime) {
         Objects.requireNonNull(candidate);
         Objects.requireNonNull(key);
         Objects.requireNonNull(now);
         Objects.requireNonNull(lifetime);
-        Objects.requireNonNull(custody);
         if (now.getNano() != 0 || lifetime.getNano() != 0 ||
                 lifetime.isZero() || lifetime.isNegative() ||
                 lifetime.compareTo(Duration.ofMinutes(15)) > 0 ||
@@ -71,9 +69,17 @@ public final class ExplicitMappingEvidenceSigner {
                 candidate.sourceXmlSha256(), manifest.sourceXFormSha256(),
                 manifest.targetXFormSha256(), candidate.recommendationSha256(),
                 key.keyId(), now, now, expires, fields);
-        var scope = new ExplicitMappingAuthorizationEnvelope.Scope(identity, manifest,
+        return new ExplicitMappingAuthorizationEnvelope.Scope(identity, manifest,
                 candidate.intendedActorId(), candidate.endorsementSha256(),
                 candidate.consentEvidenceSha256(), candidate.consentExpiresAt());
+    }
+
+    static ExplicitMappingAuthorizationEnvelope.Envelope signEvidence(
+            ExplicitMappingAuthorizationContextService.Candidate candidate,
+            KeyScope key, Instant now, Duration lifetime, Custody custody)
+            throws GeneralSecurityException {
+        Objects.requireNonNull(custody);
+        var scope = deriveScope(candidate, key, now, lifetime);
         byte[] canonical = ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope);
         byte[] signature = custody.sign(key.projectId(), key.keyId(), canonical.clone());
         if (signature == null || signature.length != 64) {
