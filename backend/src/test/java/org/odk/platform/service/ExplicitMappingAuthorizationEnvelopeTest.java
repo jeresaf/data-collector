@@ -54,6 +54,76 @@ class ExplicitMappingAuthorizationEnvelopeTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
     }
 
+    private ExplicitMappingConsentBoundEnvelope.Scope v2Scope() {
+        return new ExplicitMappingConsentBoundEnvelope.Scope(scope(),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B,
+                        "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(90)));
+    }
+
+    @Test void consentBoundV2SeparatesSignatureDomainsAndRejectsWrongKey() throws Exception {
+        var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var foreign = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var v2 = v2Scope();
+        var signed = new ExplicitMappingConsentBoundEnvelope.Envelope(v2,
+                sign(keys, ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2)));
+        assertTrue(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                signed, v2, keys.getPublic(), NOW));
+        assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                signed, v2, foreign.getPublic(), NOW));
+        var substituted = new ExplicitMappingConsentBoundEnvelope.Envelope(v2,
+                sign(keys, ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope())));
+        assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                substituted, v2, keys.getPublic(), NOW));
+        var reverse = new ExplicitMappingAuthorizationEnvelope.Envelope(scope(), signed.signatureBase64Url());
+        assertEquals("BLOCKED_BAD_SIGNATURE", ExplicitMappingAuthorizationEnvelope.inspect(
+                reverse, keys.getPublic(), expected(), NOW, (id, key, digest) -> false).state());
+    }
+
+    @Test void consentBoundV2RejectsEveryChangedConsentFieldEvenWhenResigned() throws Exception {
+        var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var v2 = v2Scope();
+        var signed = new ExplicitMappingConsentBoundEnvelope.Envelope(v2,
+                sign(keys, ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2)));
+        for (var binding : List.of(
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(C, B, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(90)),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, C, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(90)),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "other-verifier", NOW.minusSeconds(90), NOW.plusSeconds(90)),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "synthetic-verifier", NOW.minusSeconds(91), NOW.plusSeconds(90)),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(91)))) {
+            var altered = new ExplicitMappingConsentBoundEnvelope.Scope(scope(), binding);
+            assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                    new ExplicitMappingConsentBoundEnvelope.Envelope(altered, signed.signatureBase64Url()),
+                    altered, keys.getPublic(), NOW));
+            assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                    new ExplicitMappingConsentBoundEnvelope.Envelope(altered,
+                            sign(keys, ExplicitMappingConsentBoundEnvelope.canonicalBytes(altered))),
+                    v2, keys.getPublic(), NOW));
+        }
+    }
+
+    @Test void consentBoundV2RequiresIndependentEvidenceAndBoundedValidity() throws Exception {
+        var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var v2 = v2Scope();
+        var signed = new ExplicitMappingConsentBoundEnvelope.Envelope(v2,
+                sign(keys, ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2)));
+        for (Instant time : List.of(NOW.minusSeconds(31), NOW.plusSeconds(60), NOW.plusSeconds(90))) {
+            assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                    signed, v2, keys.getPublic(), time));
+        }
+        assertTrue(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                signed, v2, keys.getPublic(), NOW.plusSeconds(59)));
+        assertFalse(ExplicitMappingConsentBoundEnvelope.matchesSignatureEvidence(
+                signed, null, keys.getPublic(), NOW));
+        assertThrows(IllegalArgumentException.class, () -> new ExplicitMappingConsentBoundEnvelope.Scope(scope(),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, F, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(90))));
+        assertThrows(IllegalArgumentException.class, () -> new ExplicitMappingConsentBoundEnvelope.Scope(scope(),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "synthetic-verifier", NOW.minusSeconds(59), NOW.plusSeconds(90))));
+        assertThrows(IllegalArgumentException.class, () -> new ExplicitMappingConsentBoundEnvelope.Scope(scope(),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(59))));
+        assertThrows(IllegalArgumentException.class, () -> new ExplicitMappingConsentBoundEnvelope.Scope(scope(),
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding(A, B, "synthetic-verifier", NOW.minusSeconds(90), NOW.plusSeconds(121))));
+    }
+
     @Test void canonicalVectorMatchesAndroidFraming() throws Exception {
         var ids = java.util.stream.LongStream.rangeClosed(1, 10)
                 .mapToObj(n -> new UUID(0, n)).toList();
