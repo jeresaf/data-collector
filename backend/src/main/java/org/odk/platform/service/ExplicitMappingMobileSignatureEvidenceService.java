@@ -75,7 +75,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_consumptions x WHERE x.grant_id=r.grant_id)
                     """, Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
                     hash(canonical), hash(signature), identity.originalReviewerId(), identity.finalSignerId(),
-                    identity.recommendationSha256(), scope.manifest().sha256(), scope.endorsementSha256(),
+                    identity.recommendationEvidenceSha256(), scope.manifest().sha256(), scope.endorsementSha256(),
                     scope.consentEvidenceSha256(), scope.consentExpiresAt().getEpochSecond(),
                     project, work, scope.intendedActorId(), identity.sourceSubmissionId(),
                     identity.targetFormVersionId(), now.getEpochSecond(), now.getEpochSecond());
