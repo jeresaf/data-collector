@@ -179,8 +179,27 @@ public class NativeTypedMappingInspectionService {
                 "RECORDED_NATIVE_COMPATIBILITY_ENDORSEMENT_NO_GRANT", false, false);
     }
 
+    // Internal answer-free native schema check for an already authenticated,
+    // independently validated mobile evidence scope. No grant is created.
+    boolean matchesLiveNativeRules(ExplicitMappingAuthorizationEnvelope.Scope scope) {
+        var id = scope.identity();
+        var forms = exactForms(id.projectId(), id.workId(), id.recommendationId(),
+                id.sourceXFormSha256(), id.targetXFormSha256());
+        var proof = NativeTypedMappingSchemaProbe.inspectExplicit(
+                forms.sourceXForm(), forms.targetXForm(), scope.manifest(), loader);
+        return proof.size() == scope.manifest().rules().size() &&
+                !proof.isEmpty() && proof.stream().allMatch(
+                        field -> "NATIVE_EXPLICIT_CANDIDATE_ONLY".equals(field.state()));
+    }
+
     private ExactForms exactForms(UUID projectId, UUID workId, UUID recommendationId,
             TypedMappingPolicyInspectionService.CandidateInspection permitted) {
+        return exactForms(projectId, workId, recommendationId,
+                permitted.sourceXFormSha256(), permitted.targetXFormSha256());
+    }
+
+    private ExactForms exactForms(UUID projectId, UUID workId, UUID recommendationId,
+            String expectedSourceHash, String expectedTargetHash) {
         // Read exact immutable historical/target form versions, not caller
         // supplied XForms. Work and recommendation are scoped in both joins.
         List<ExactForms> rows = jdbc.query("""
@@ -207,8 +226,8 @@ public class NativeTypedMappingInspectionService {
                     "Current native review versions unavailable");
         }
         ExactForms forms = rows.get(0);
-        if (!sha256(forms.sourceXForm()).equals(permitted.sourceXFormSha256()) ||
-                !sha256(forms.targetXForm()).equals(permitted.targetXFormSha256())) {
+        if (!sha256(forms.sourceXForm()).equals(expectedSourceHash) ||
+                !sha256(forms.targetXForm()).equals(expectedTargetHash)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Exact versions changed after independent reviewer inspection");
         }
