@@ -10,14 +10,14 @@ import java.util.UUID;
  * or a signed mapping envelope is not sufficient to satisfy this contract.
  * No production verifier, endpoint, persistence or permission is installed.
  */
-final class ExplicitMappingConsentVerification {
+public final class ExplicitMappingConsentVerification {
     private ExplicitMappingConsentVerification() { }
 
-    record Scope(UUID projectId, UUID recommendationId, UUID workId,
+    public record Scope(UUID projectId, UUID recommendationId, UUID workId,
                  UUID sourceSubmissionId, UUID targetFormVersionId,
                  UUID intendedActorId, String manifestSha256,
                  String attestationSha256) {
-        Scope {
+        public Scope {
             for (UUID id : new UUID[]{projectId, recommendationId, workId,
                     sourceSubmissionId, targetFormVersionId, intendedActorId}) {
                 if (id == null || id.equals(new UUID(0, 0)))
@@ -28,18 +28,18 @@ final class ExplicitMappingConsentVerification {
         }
     }
 
-    enum Disposition { VERIFIED, DENIED, WITHDRAWN, UNVERIFIABLE }
+    public enum Disposition { VERIFIED, DENIED, WITHDRAWN, UNVERIFIABLE }
 
     /**
      * Returned only by an independently trusted verifier, never constructed
      * from an HTTP request or an administrator's external attestation alone.
      * Subject is an opaque verified reference, not an assumed submitter ID.
      */
-    record Finding(Scope scope, Disposition disposition, String subjectReferenceSha256,
+    public record Finding(Scope scope, Disposition disposition, String subjectReferenceSha256,
                    String verificationEvidenceSha256, Instant verifiedAt, Instant expiresAt) { }
 
     @FunctionalInterface
-    interface Verifier {
+    public interface Verifier {
         Optional<Finding> inspect(Scope expected) throws Exception;
     }
 
