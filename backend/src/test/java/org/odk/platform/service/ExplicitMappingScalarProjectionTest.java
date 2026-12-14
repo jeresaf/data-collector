@@ -56,6 +56,7 @@ class ExplicitMappingScalarProjectionTest {
                 "<data><name><child>hidden</child></name></data>",
                 "<data><name flag='true'>value</name></data>",
                 "<data><name xmlns='urn:foreign'>value</name></data>",
+                "<data><name>valid</name>" + "<nested>".repeat(101) + "</nested>".repeat(101) + "</data>",
                 "<data><name/></data>", "<data><name>" + "x".repeat(16385) + "</name></data>",
                 "<!DOCTYPE data [<!ENTITY x SYSTEM 'file:///not-allowed'>]><data><name>&x;</name></data>")) {
             var expected = scope(xml, rules);
