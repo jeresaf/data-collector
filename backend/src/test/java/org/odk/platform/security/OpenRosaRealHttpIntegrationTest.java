@@ -2390,15 +2390,20 @@ class OpenRosaRealHttpIntegrationTest {
 
     @Test
     void u06ExplicitInspectionReusesIndependentReviewerAndExactScope() throws Exception {
-        exerciseExplicitConsumption(false);
+        exerciseExplicitConsumption(false, false);
     }
 
     @Test
     void u06CommittedMobileV2ConsumptionExcludesCompetingV1() throws Exception {
-        exerciseExplicitConsumption(true);
+        exerciseExplicitConsumption(true, false);
     }
 
-    private void exerciseExplicitConsumption(boolean mobileWins) throws Exception {
+    @Test
+    void u06CommittedConsentWithdrawalExcludesCompetingMobileV2() throws Exception {
+        exerciseExplicitConsumption(false, true);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins) throws Exception {
         var f = m3d4b2bFixture();
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         String base = m3d4b2b2bNativeUrl(f);
@@ -2707,6 +2712,55 @@ class OpenRosaRealHttpIntegrationTest {
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> withWebAuthentication(f.signerToken(), inspectV2));
         UUID v2Request = UUID.randomUUID();
+        if (withdrawalWins) {
+            var withdrawalInserted = new java.util.concurrent.CountDownLatch(1);
+            var consumerEntered = new java.util.concurrent.CountDownLatch(1);
+            var releaseWithdrawal = new java.util.concurrent.CountDownLatch(1);
+            var withdrawalPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var withdrawalWinner = withdrawalPool.submit(() -> withWebAuthentication(f.signerToken(),
+                        () -> rollback.execute(tx -> {
+                            var veto = verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec,
+                                    f.signerToken(), independentDigest,
+                                    org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY);
+                            withdrawalInserted.countDown();
+                            try {
+                                assertTrue(releaseWithdrawal.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(ex);
+                            }
+                            return veto;
+                        })));
+                assertTrue(withdrawalInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+                var waitingConsumer = withdrawalPool.submit(() -> withMobileAuthentication(authorization, () -> {
+                    consumerEntered.countDown();
+                    assertThrows(IllegalStateException.class,
+                            () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+                    return Boolean.TRUE;
+                }));
+                assertTrue(consumerEntered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                releaseWithdrawal.countDown();
+                assertFalse(withdrawalWinner.get(30, java.util.concurrent.TimeUnit.SECONDS).canTransfer());
+                assertTrue(waitingConsumer.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            } finally {
+                releaseWithdrawal.countDown();
+                withdrawalPool.shutdownNow();
+                assertTrue(withdrawalPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectV2).state());
+            return;
+        }
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> withWebAuthentication(f.signerToken(),
                         () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
