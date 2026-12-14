@@ -95,9 +95,10 @@ public class ExplicitMappingConsumptionService {
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_final_denials v WHERE v.recommendation_id=c.recommendation_id)
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_withdrawals v WHERE v.recommendation_id=c.recommendation_id)
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_verified_consent_withdrawals v WHERE v.recommendation_id=c.recommendation_id)
+                  AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions v WHERE v.recommendation_id=c.recommendation_id OR v.request_id=?)
                 """, requestId, receipt, grant, recommendation, project, work, current.intendedActorId(),
                 canonical, signature, current.manifest().sha256(), current.consentEvidenceSha256(),
-                now.getEpochSecond());
+                now.getEpochSecond(), requestId);
         if (inserted != 1) throw new IllegalStateException("Evidence consumption blocked");
         return new Receipt(receipt, grant, recommendation, requestId);
     }
