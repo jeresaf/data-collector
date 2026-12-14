@@ -2729,7 +2729,56 @@ class OpenRosaRealHttpIntegrationTest {
             return Boolean.TRUE;
         }));
         assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
-        var consumptionReceipt = withWebAuthentication(f.signerToken(), () -> consume.apply(consumptionRequest));
+        // Revoked key must prevent the first consumption, not merely a replay.
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, keyId, candidate.independentSignerId());
+        try {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                    () -> consume.apply(consumptionRequest)));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+        } finally {
+            jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+        }
+
+        // Keep the first INSERT uncommitted while a competing authenticated
+        // request enters the service. The READY work lock serializes them.
+        var consumptionInserted = new java.util.concurrent.CountDownLatch(1);
+        var competingConsumptionStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseConsumption = new java.util.concurrent.CountDownLatch(1);
+        var consumptionPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        org.odk.platform.service.ExplicitMappingConsumptionService.Receipt consumptionReceipt;
+        try {
+            var winner = consumptionPool.submit(() -> withWebAuthentication(f.signerToken(),
+                    () -> consumptionRollback.execute(tx -> {
+                        var firstConsumption = consume.apply(consumptionRequest);
+                        consumptionInserted.countDown();
+                        try {
+                            assertTrue(releaseConsumption.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(ex);
+                        }
+                        return firstConsumption;
+                    })));
+            assertTrue(consumptionInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+            var competitor = consumptionPool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+                competingConsumptionStarted.countDown();
+                assertThrows(IllegalStateException.class, () -> consume.apply(UUID.randomUUID()));
+                return Boolean.TRUE;
+            }));
+            assertTrue(competingConsumptionStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            releaseConsumption.countDown();
+            consumptionReceipt = winner.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(competitor.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            releaseConsumption.countDown();
+            consumptionPool.shutdownNow();
+            assertTrue(consumptionPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
         assertEquals(identity.grantId(), consumptionReceipt.grantId());
         assertEquals(rec, consumptionReceipt.recommendationId());
         assertEquals(consumptionRequest, consumptionReceipt.requestId());
@@ -2769,7 +2818,7 @@ class OpenRosaRealHttpIntegrationTest {
                         connection.getMetaData().getDatabaseProductName());
         if ("PostgreSQL".equals(databaseProduct)) {
             for (String table : List.of("typed_mapping_verified_consent",
-                    "typed_mapping_verified_consent_withdrawals")) {
+                    "typed_mapping_verified_consent_withdrawals", "typed_mapping_explicit_consumptions")) {
                 for (String mutation : List.of(
                         "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
                         "DELETE FROM " + table + " WHERE recommendation_id=?")) {
