@@ -81,6 +81,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
     @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
+    @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2708,6 +2709,27 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(actor, withMobileAuthentication(authorization, inspectMobile).actorId());
 
         byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                inspectMobileSignature = () -> mobileSignature.inspect(TEST_PROJECT_ID, work, envelope);
+        var mobileSignatureProof = withMobileAuthentication(authorization, inspectMobileSignature);
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY", mobileSignatureProof.state());
+        assertEquals(identity.grantId(), mobileSignatureProof.grantId());
+        assertFalse(mobileSignatureProof.canConsume());
+        assertFalse(mobileSignatureProof.canReadHistoricalAnswers());
+        assertFalse(mobileSignatureProof.canTransfer());
+        assertFalse(mobileSignatureProof.canSubmit());
+        byte[] alteredMobileSignature = signature.clone();
+        alteredMobileSignature[0] ^= 1;
+        var alteredMobileEnvelope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope(
+                envelope.scope(), Base64.getUrlEncoder().withoutPadding().encodeToString(alteredMobileSignature));
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization,
+                () -> mobileSignature.inspect(TEST_PROJECT_ID, work, alteredMobileEnvelope)).state());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectMobileSignature));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "u06_scope_other:synthetic-scope-only".getBytes(StandardCharsets.UTF_8)), inspectMobileSignature));
+
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), register));
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
@@ -2729,6 +2751,8 @@ class OpenRosaRealHttpIntegrationTest {
                     "0".repeat(64), identity.grantId());
             assertEquals("BLOCKED_EXPLICIT_REGISTRY_DRIFT",
                     withWebAuthentication(f.signerToken(), verifyExplicit).state());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
         } finally {
             jdbcTemplate.update("UPDATE typed_mapping_explicit_grant_registry SET signature_sha256=? WHERE grant_id=?",
                     m3d4c2aHex(signature), identity.grantId());
@@ -2739,6 +2763,8 @@ class OpenRosaRealHttpIntegrationTest {
                 """, keyId, candidate.independentSignerId());
         assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
                 withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
         jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
         jdbcTemplate.update("""
                 INSERT INTO typed_mapping_explicit_grant_revocations (grant_id, revoked_by, reason)
@@ -2746,6 +2772,8 @@ class OpenRosaRealHttpIntegrationTest {
                 """, identity.grantId(), candidate.independentSignerId());
         assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
                 withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
         jdbcTemplate.update("DELETE FROM typed_mapping_explicit_grant_revocations WHERE grant_id=?", identity.grantId());
         assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT",
                 withWebAuthentication(f.signerToken(), verifyExplicit).state());
@@ -2847,6 +2875,8 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(identity.grantId(), consumptionReceipt.grantId());
         assertEquals(rec, consumptionReceipt.recommendationId());
         assertEquals(consumptionRequest, consumptionReceipt.requestId());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
         assertFalse(consumptionReceipt.canTransfer());
         assertFalse(consumptionReceipt.canSubmit());
         assertFalse(consumptionReceipt.canIssueGrant());
