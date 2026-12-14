@@ -72,6 +72,7 @@ class OpenRosaRealHttpIntegrationTest {
 
     @LocalServerPort private int port;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private org.odk.platform.security.JwtService jwtService;
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
@@ -2542,7 +2543,61 @@ class OpenRosaRealHttpIntegrationTest {
                         throw new IllegalStateException(ex);
                     }
                 };
-        var envelope = withWebAuthentication(f.signerToken(), register);
+        // Force an outer transaction rollback after a real successful INSERT.
+        var rollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> rollback.execute(tx -> {
+            var transientEnvelope = register.get();
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE grant_id=?",
+                    Integer.class, transientEnvelope.scope().identity().grantId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        // Two authenticated callers race for the same READY work item.
+        // Hold the winner inside custody while the second caller enters.
+        var enteredCustody = new java.util.concurrent.CountDownLatch(1);
+        var secondStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseCustody = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope envelope;
+        try {
+            var first = pool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+                try {
+                    return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                            authorizationScope, keyId, java.time.Duration.ofSeconds(120), (p, k, b) -> {
+                                enteredCustody.countDown();
+                                try {
+                                    if (!releaseCustody.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                                        throw new java.security.GeneralSecurityException("Test custody timeout");
+                                } catch (InterruptedException ex) {
+                                    Thread.currentThread().interrupt();
+                                    throw new java.security.GeneralSecurityException(ex);
+                                }
+                                return custody.sign(p, k, b);
+                            });
+                } catch (java.security.GeneralSecurityException ex) {
+                    throw new IllegalStateException(ex);
+                }
+            }));
+            assertTrue(enteredCustody.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            var second = pool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+                secondStarted.countDown();
+                assertThrows(IllegalStateException.class, register::get);
+                return Boolean.TRUE;
+            }));
+            assertTrue(secondStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            releaseCustody.countDown();
+            envelope = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(second.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            releaseCustody.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
         var identity = envelope.scope().identity();
         byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), register));
