@@ -2736,6 +2736,26 @@ class OpenRosaRealHttpIntegrationTest {
             assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
                     withMobileAuthentication(authorization, inspectMobileSignature).state());
         }
+        // A changed normalized field disposition must fail independently of
+        // the unchanged recommendation header and canonical proposal.
+        String originalFieldDisposition = jdbcTemplate.queryForObject(
+                "SELECT disposition FROM typed_mapping_review_fields WHERE recommendation_id=? AND target_path=?",
+                String.class, rec, "/data/name");
+        assertEquals("ESCALATE_FOR_RULE_REVIEW", originalFieldDisposition);
+        try {
+            jdbcTemplate.update("DELETE FROM typed_mapping_review_fields WHERE recommendation_id=? AND target_path=?",
+                    rec, "/data/name");
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("""
+                    INSERT INTO typed_mapping_review_fields (recommendation_id, target_path, disposition)
+                    VALUES (?,?,?)
+                    """, rec, "/data/name", originalFieldDisposition);
+        }
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+
         String canonicalProposalBeforeDrift = jdbcTemplate.queryForObject(
                 "SELECT manifest_canonical FROM typed_mapping_explicit_proposals WHERE recommendation_id=?",
                 String.class, rec);
