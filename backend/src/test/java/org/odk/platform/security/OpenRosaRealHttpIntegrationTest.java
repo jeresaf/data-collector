@@ -80,6 +80,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
     @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
     @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
+    @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2348,6 +2349,24 @@ class OpenRosaRealHttpIntegrationTest {
                 project, work, recommendation, auth, scope));
     }
 
+    private <T> T withMobileAuthentication(String auth, java.util.function.Supplier<T> operation)
+            throws Exception {
+        var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        var request = new org.springframework.mock.web.MockHttpServletRequest("GET", "/v1/mobile-scope-test");
+        request.addHeader("Authorization", auth);
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+        var result = new java.util.concurrent.atomic.AtomicReference<T>();
+        try {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(
+                    org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
+            new OpenRosaBasicAuthFilter((UserDetailsServiceImpl) userDetailsService, passwordEncoder)
+                    .doFilter(request, response, (req, res) -> result.set(operation.get()));
+            return java.util.Objects.requireNonNull(result.get());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
+        }
+    }
+
     private <T> T withWebAuthentication(String auth, java.util.function.Supplier<T> operation)
             throws Exception {
         var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
@@ -2642,6 +2661,52 @@ class OpenRosaRealHttpIntegrationTest {
             assertTrue(pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
         }
         var identity = envelope.scope().identity();
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileScopeService.Evidence>
+                inspectMobile = () -> mobileScope.inspect(TEST_PROJECT_ID, work, envelope.scope());
+        var mobileEvidence = withMobileAuthentication(authorization, inspectMobile);
+        assertEquals(actor, mobileEvidence.actorId());
+        assertFalse(mobileEvidence.canReadHistoricalAnswers());
+        assertFalse(mobileEvidence.canTransfer());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectMobile));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "m2_synthetic_appuser:incorrect-test-password".getBytes(StandardCharsets.UTF_8)), inspectMobile));
+        ensureAppUser("u06_scope_other", "synthetic-scope-only");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "u06_scope_other:synthetic-scope-only".getBytes(StandardCharsets.UTF_8)), inspectMobile));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication(authorization,
+                        () -> mobileScope.inspect(UUID.randomUUID(), work, envelope.scope())));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication(authorization,
+                        () -> mobileScope.inspect(TEST_PROJECT_ID, UUID.randomUUID(), envelope.scope())));
+        UUID mobileFormId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                UUID.class, identity.sourceSubmissionId());
+        var activeAssignments = jdbcTemplate.query("""
+                SELECT id FROM app_user_projects WHERE app_user_id=? AND project_id=?
+                  AND status='ACTIVE' AND (form_id IS NULL OR form_id=?)
+                """, (rs, n) -> rs.getObject(1, UUID.class), actor, TEST_PROJECT_ID, mobileFormId);
+        assertFalse(activeAssignments.isEmpty());
+        try {
+            for (UUID assignmentId : activeAssignments)
+                jdbcTemplate.update("UPDATE app_user_projects SET status='INACTIVE' WHERE id=?", assignmentId);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> withMobileAuthentication(authorization, inspectMobile));
+        } finally {
+            for (UUID assignmentId : activeAssignments)
+                jdbcTemplate.update("UPDATE app_user_projects SET status='ACTIVE' WHERE id=?", assignmentId);
+        }
+        try {
+            jdbcTemplate.update("UPDATE app_users SET is_verified=FALSE WHERE id=?", actor);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> withMobileAuthentication(authorization, inspectMobile));
+        } finally {
+            jdbcTemplate.update("UPDATE app_users SET is_verified=TRUE WHERE id=?", actor);
+        }
+        assertEquals(actor, withMobileAuthentication(authorization, inspectMobile).actorId());
+
         byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), register));
         assertEquals(1, jdbcTemplate.queryForObject(
