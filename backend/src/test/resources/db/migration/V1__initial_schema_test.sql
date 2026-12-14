@@ -1440,3 +1440,12 @@ CREATE TABLE typed_mapping_consent_bound_registry (
         (LENGTH(verification_evidence_sha256)=64 AND LENGTH(canonical_envelope_sha256)=64
          AND LENGTH(signature_sha256)=64)
 );
+
+-- Internal evidence consumption only. No answer delivery or V1 promotion.
+CREATE TABLE typed_mapping_consent_bound_consumptions (
+    grant_id UUID PRIMARY KEY REFERENCES typed_mapping_consent_bound_registry(grant_id),
+    recommendation_id UUID NOT NULL UNIQUE REFERENCES typed_mapping_verified_consent(recommendation_id),
+    request_id UUID NOT NULL UNIQUE,
+    receipt_id UUID NOT NULL UNIQUE,
+    consumed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
