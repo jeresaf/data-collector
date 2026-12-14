@@ -78,6 +78,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
     @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
+    @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2499,6 +2500,66 @@ class OpenRosaRealHttpIntegrationTest {
         }
         assertEquals(actor, inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
                 f.signerToken(), authorizationScope).intendedActorId());
+
+        // Synthetic independent verifier, never a production consent authority.
+        var consentNow = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var verifiedExpiry = candidate.consentExpiresAt();
+        String independentDigest = "7".repeat(64);
+        org.odk.platform.service.ExplicitMappingConsentVerification.Verifier syntheticVerifier =
+                expected -> java.util.Optional.of(new org.odk.platform.service.ExplicitMappingConsentVerification.Finding(
+                        expected, org.odk.platform.service.ExplicitMappingConsentVerification.Disposition.VERIFIED,
+                        "8".repeat(64), independentDigest, consentNow.minusSeconds(1), verifiedExpiry));
+        java.util.function.Supplier<Boolean> currentConsent = () -> verifiedConsent.hasCurrentEvidence(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), authorizationScope);
+        java.util.function.Function<org.odk.platform.service.ExplicitMappingConsentVerification.Verifier, Boolean>
+                persistConsent = verifier -> {
+                    try {
+                        verifiedConsent.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, "synthetic-test-only", verifier);
+                        return Boolean.TRUE;
+                    } catch (RuntimeException ex) {
+                        throw ex;
+                    } catch (Exception ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(expected -> java.util.Optional.empty())));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(expected -> { throw new java.io.IOException("Synthetic outage"); })));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+        var consentRollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> consentRollback.execute(tx -> {
+            assertTrue(persistConsent.apply(syntheticVerifier));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertTrue(withWebAuthentication(f.signerToken(), () -> persistConsent.apply(syntheticVerifier)));
+        assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(syntheticVerifier)));
+        var withdrawReason = org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY;
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.reviewerToken(), () -> verifiedConsent.withdraw(
+                        TEST_PROJECT_ID, work, rec, f.reviewerToken(), independentDigest, withdrawReason)));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                        "9".repeat(64), withdrawReason)));
+        var verifiedWithdrawal = withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason));
+        assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
+        assertFalse(verifiedWithdrawal.canTransfer());
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?", Integer.class, rec));
 
         // Synthetic signing only: never enroll a production key or expose
         // an issuance endpoint. The explicit registry must be separate.
