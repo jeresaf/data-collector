@@ -80,11 +80,35 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                     project, work, scope.intendedActorId(), identity.sourceSubmissionId(),
                     identity.targetFormVersionId(), now.getEpochSecond(), now.getEpochSecond());
             if (matches == null || matches != 1) return blocked(grant);
+            // Recompute persisted evidence instead of relying on matching
+            // stored fingerprints alone. Domain encodings match the issuer.
+            var attestations = jdbc.query("""
+                    SELECT external_evidence_sha256, attestor_id, expires_epoch_second
+                    FROM typed_mapping_consent_evidence WHERE recommendation_id=?
+                    """, (rs, n) -> new Attestation(rs.getString(1),
+                    rs.getObject(2, UUID.class), rs.getLong(3)), identity.recommendationId());
+            if (attestations.size() != 1) return blocked(grant);
+            var attestation = attestations.get(0);
+            if (attestation.externalHash() == null ||
+                    !attestation.externalHash().matches("[0-9a-f]{64}")) return blocked(grant);
+            String endorsement = hash(String.join("\n", "DC_EXPLICIT_ENDORSEMENT_V1",
+                    project.toString(), work.toString(), identity.recommendationId().toString(),
+                    identity.originalReviewerId().toString(), identity.finalSignerId().toString(),
+                    identity.recommendationEvidenceSha256(), scope.manifest().sha256())
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            String consent = ExplicitMappingConsentEvidenceService.digest(project, work,
+                    identity.recommendationId(), attestation.attestor(), endorsement,
+                    scope.manifest().sha256(), attestation.externalHash(), attestation.expiry());
+            if (!endorsement.equals(scope.endorsementSha256()) ||
+                    !consent.equals(scope.consentEvidenceSha256())) return blocked(grant);
+
             return new Evidence(grant, "MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY");
         } catch (Exception failure) {
             return blocked(grant);
         }
     }
+
+    private record Attestation(String externalHash, UUID attestor, long expiry) { }
 
     private static Evidence blocked(UUID grant) {
         return new Evidence(grant, "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY");
