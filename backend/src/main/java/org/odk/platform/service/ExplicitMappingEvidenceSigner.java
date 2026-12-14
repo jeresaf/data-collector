@@ -15,7 +15,7 @@ import java.util.UUID;
  * A future custody adapter must independently authenticate the key and enforce
  * revocation at issuance and consumption; no private key crosses this interface.
  */
-final class ExplicitMappingEvidenceSigner {
+public final class ExplicitMappingEvidenceSigner {
     private ExplicitMappingEvidenceSigner() { }
 
     record KeyScope(UUID projectId, String keyId, PublicKey publicKey,
@@ -34,7 +34,7 @@ final class ExplicitMappingEvidenceSigner {
     }
 
     @FunctionalInterface
-    interface Custody {
+    public interface Custody {
         byte[] sign(UUID projectId, String keyId, byte[] canonicalEvidence)
                 throws GeneralSecurityException;
     }
