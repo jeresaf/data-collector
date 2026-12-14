@@ -142,6 +142,13 @@ class ExplicitMappingAuthorizationEnvelopeTest {
         assertEquals(1074, bytes.length);
         assertEquals("3c258bd81c8eaa65293caaceb9d6a4de7123ee2f703c5176eee28076f97669ed",
                 java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+        var consentBound = new ExplicitMappingConsentBoundEnvelope.Scope(scope,
+                new ExplicitMappingConsentBoundEnvelope.ConsentBinding("8".repeat(64), "7".repeat(64),
+                        "synthetic-verifier", Instant.ofEpochSecond(1789999990), Instant.ofEpochSecond(1790000090)));
+        byte[] v2Bytes = ExplicitMappingConsentBoundEnvelope.canonicalBytes(consentBound);
+        assertEquals(1296, v2Bytes.length);
+        assertEquals("c0b7920296287c3847f8819675851aacfdcb9cb7ebce430a333c1f208693da6d",
+                java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(v2Bytes)));
     }
 
     @Test void verifiesOnlyInertEvidenceAndNeverConveysRights() throws Exception {
