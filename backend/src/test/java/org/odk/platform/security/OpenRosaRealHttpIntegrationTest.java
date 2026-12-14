@@ -77,6 +77,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
+    @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -2503,33 +2504,7 @@ class OpenRosaRealHttpIntegrationTest {
         // an issuance endpoint. The explicit registry must be separate.
         var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         var keyId = "explicit-synthetic-" + UUID.randomUUID();
-        var fields = candidate.manifest().rules().stream().map(mappingRule ->
-                new org.odk.platform.service.SignedMappingGrantVerifier.FieldRule(mappingRule.targetPath(),
-                        org.odk.platform.service.SignedMappingGrantVerifier.NativeType.valueOf(
-                                mappingRule.type().name()))).toList();
-        var identity = new org.odk.platform.service.SignedMappingGrantVerifier.Grant(
-                UUID.randomUUID(), TEST_PROJECT_ID, work, rec, candidate.sourceSubmissionId(),
-                candidate.targetFormVersionId(), candidate.originalReviewerId(),
-                candidate.independentSignerId(), candidate.sourceInstanceId(), candidate.sourceXmlSha256(),
-                candidate.manifest().sourceXFormSha256(), candidate.manifest().targetXFormSha256(),
-                candidate.recommendationSha256(), keyId, clock.minusSeconds(5),
-                clock.minusSeconds(5), clock.plusSeconds(120), fields);
-        var explicitScope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Scope(
-                identity, candidate.manifest(), actor, candidate.endorsementSha256(),
-                candidate.consentEvidenceSha256(), candidate.consentExpiresAt());
         var keyPair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        byte[] canonical = org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.canonicalBytes(explicitScope);
-        var signing = java.security.Signature.getInstance("Ed25519");
-        signing.initSign(keyPair.getPrivate());
-        signing.update(canonical);
-        byte[] signature = signing.sign();
-        var envelope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope(
-                explicitScope, Base64.getUrlEncoder().withoutPadding().encodeToString(signature));
-        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Evidence>
-                verifyExplicit = () -> explicitAuthorizationRegistry.inspect(TEST_PROJECT_ID, work, rec,
-                        f.signerToken(), authorizationScope, envelope);
-        assertEquals("BLOCKED_UNREGISTERED_EXPLICIT_ENVELOPE",
-                withWebAuthentication(f.signerToken(), verifyExplicit).state());
         jdbcTemplate.update("""
                 INSERT INTO typed_mapping_trust_keys
                 (key_id, project_id, public_key_spki, valid_from, valid_until, registered_by)
@@ -2537,13 +2512,46 @@ class OpenRosaRealHttpIntegrationTest {
                 """, keyId, TEST_PROJECT_ID, keyPair.getPublic().getEncoded(),
                 java.sql.Timestamp.from(clock.minusSeconds(60)),
                 java.sql.Timestamp.from(clock.plusSeconds(3600)), candidate.independentSignerId());
-        assertEquals("BLOCKED_UNREGISTERED_EXPLICIT_ENVELOPE",
-                withWebAuthentication(f.signerToken(), verifyExplicit).state());
-        jdbcTemplate.update("""
-                INSERT INTO typed_mapping_explicit_grant_registry
-                (grant_id, recommendation_id, signing_key_id, canonical_envelope_sha256, signature_sha256)
-                VALUES (?, ?, ?, ?, ?)
-                """, identity.grantId(), rec, keyId, m3d4c2aHex(canonical), m3d4c2aHex(signature));
+        org.odk.platform.service.ExplicitMappingEvidenceSigner.Custody custody = (p, k, bytes) -> {
+            assertEquals(TEST_PROJECT_ID, p);
+            assertEquals(keyId, k);
+            var signing = java.security.Signature.getInstance("Ed25519");
+            signing.initSign(keyPair.getPrivate());
+            signing.update(bytes);
+            return signing.sign();
+        };
+        assertThrows(java.io.UncheckedIOException.class, () ->
+                withWebAuthentication(f.signerToken(), () -> {
+                    try {
+                        return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(60),
+                                (p, k, b) -> { throw new java.security.GeneralSecurityException("Synthetic failure"); });
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new java.io.UncheckedIOException(new java.io.IOException(ex));
+                    }
+                }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope>
+                register = () -> {
+                    try {
+                        return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(120), custody);
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        var envelope = withWebAuthentication(f.signerToken(), register);
+        var identity = envelope.scope().identity();
+        byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), register));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Evidence>
+                verifyExplicit = () -> explicitAuthorizationRegistry.inspect(TEST_PROJECT_ID, work, rec,
+                        f.signerToken(), authorizationScope, envelope);
         var verified = withWebAuthentication(f.signerToken(), verifyExplicit);
         assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT", verified.state());
         assertFalse(verified.canReadHistoricalAnswers());
