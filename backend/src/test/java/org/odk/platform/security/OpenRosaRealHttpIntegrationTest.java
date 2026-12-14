@@ -78,6 +78,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
     @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
     @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
+    @Autowired private org.odk.platform.service.ExplicitMappingConsentBoundRegistrationService v2Registration;
     @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
     @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
@@ -2661,6 +2662,45 @@ class OpenRosaRealHttpIntegrationTest {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
         }
+        // Exercise V2 registration in the same authenticated real-database fixture.
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope>
+                registerV2 = () -> {
+                    try {
+                        return v2Registration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(120), custody);
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        withWebAuthentication(f.signerToken(), () -> rollback.execute(tx -> {
+            var transientV2 = registerV2.get();
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_registry WHERE grant_id=?",
+                    Integer.class, transientV2.scope().mapping().identity().grantId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consent_bound_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        var v2Envelope = withWebAuthentication(f.signerToken(), registerV2);
+        assertEquals(independentDigest, v2Envelope.scope().consent().verificationEvidenceSha256());
+        assertEquals("synthetic-test-only", v2Envelope.scope().consent().verifierReference());
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), registerV2));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                inspectV2 = () -> mobileSignature.inspectV2(TEST_PROJECT_ID, work, v2Envelope);
+        var v2Proof = withMobileAuthentication(authorization, inspectV2);
+        assertEquals("MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY", v2Proof.state());
+        assertFalse(v2Proof.canConsume());
+        assertFalse(v2Proof.canReadHistoricalAnswers());
+        assertFalse(v2Proof.canTransfer());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectV2));
+        var v1Substitution = new org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope(
+                v2Envelope.scope(), envelope.signatureBase64Url());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization,
+                () -> mobileSignature.inspectV2(TEST_PROJECT_ID, work, v1Substitution)).state());
+
         var identity = envelope.scope().identity();
         java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileScopeService.Evidence>
                 inspectMobile = () -> mobileScope.inspect(TEST_PROJECT_ID, work, envelope.scope());
@@ -2965,6 +3005,8 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(rec, consumptionReceipt.recommendationId());
         assertEquals(consumptionRequest, consumptionReceipt.requestId());
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectV2).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
                 withMobileAuthentication(authorization, inspectMobileSignature).state());
         assertFalse(consumptionReceipt.canTransfer());
         assertFalse(consumptionReceipt.canSubmit());
@@ -3002,7 +3044,8 @@ class OpenRosaRealHttpIntegrationTest {
                         connection.getMetaData().getDatabaseProductName());
         if ("PostgreSQL".equals(databaseProduct)) {
             for (String table : List.of("typed_mapping_verified_consent",
-                    "typed_mapping_verified_consent_withdrawals", "typed_mapping_explicit_consumptions")) {
+                    "typed_mapping_verified_consent_withdrawals", "typed_mapping_explicit_consumptions",
+                    "typed_mapping_consent_bound_registry")) {
                 for (String mutation : List.of(
                         "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
                         "DELETE FROM " + table + " WHERE recommendation_id=?")) {
