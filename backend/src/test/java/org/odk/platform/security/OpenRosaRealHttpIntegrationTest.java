@@ -3165,6 +3165,19 @@ class OpenRosaRealHttpIntegrationTest {
                 consumptionReceipt.grantId());
         assertEquals(rec, consumptionReceipt.recommendationId());
         assertEquals(mobileWins ? v2Request : consumptionRequest, consumptionReceipt.requestId());
+        assertEquals(mobileWins ? "V2" : "V1", jdbcTemplate.queryForObject(
+                "SELECT protocol FROM typed_mapping_consumption_claims WHERE request_id=? AND recommendation_id=? AND grant_id=? AND receipt_id=?",
+                String.class, consumptionReceipt.requestId(), rec, consumptionReceipt.grantId(), consumptionReceipt.receiptId()));
+        // Independently test global request uniqueness, not just the same-work lock:
+        // all other identifiers are deliberately distinct from the winner.
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbcTemplate.update("""
+                        INSERT INTO typed_mapping_consumption_claims
+                        (request_id, recommendation_id, grant_id, receipt_id, protocol)
+                        VALUES (?,?,?,?,?)
+                        """, consumptionReceipt.requestId(), UUID.randomUUID(), UUID.randomUUID(),
+                        UUID.randomUUID(), mobileWins ? "V1" : "V2"));
+
         assertThrows(IllegalStateException.class, () -> withMobileAuthentication(authorization,
                 () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
@@ -3211,6 +3224,7 @@ class OpenRosaRealHttpIntegrationTest {
         if ("PostgreSQL".equals(databaseProduct)) {
             for (String table : List.of("typed_mapping_verified_consent",
                     "typed_mapping_verified_consent_withdrawals",
+                    "typed_mapping_consumption_claims",
                     mobileWins ? "typed_mapping_consent_bound_consumptions" : "typed_mapping_explicit_consumptions",
                     "typed_mapping_consent_bound_registry")) {
                 for (String mutation : List.of(

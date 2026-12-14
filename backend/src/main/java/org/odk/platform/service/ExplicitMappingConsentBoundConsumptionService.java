@@ -42,6 +42,8 @@ public class ExplicitMappingConsentBoundConsumptionService {
                 !now.isBefore(envelope.scope().consent().expiresAt()))
             throw new IllegalStateException("V2 evidence expired");
         UUID receipt = UUID.randomUUID();
+        ExplicitMappingConsumptionClaim.reserve(jdbc, requestId, identity.recommendationId(),
+                identity.grantId(), receipt, ExplicitMappingConsumptionClaim.Protocol.V2);
         int inserted = jdbc.update("""
                 INSERT INTO typed_mapping_consent_bound_consumptions
                 (grant_id, recommendation_id, request_id, receipt_id)

@@ -73,6 +73,8 @@ public class ExplicitMappingConsumptionService {
         // Conditional insert rechecks persisted scope, expiry and known vetoes.
         // It does not establish atomic operational authorization against all
         // concurrent revocations. The unique constraints are the replay barrier.
+        ExplicitMappingConsumptionClaim.reserve(jdbc, requestId, recommendation, grant, receipt,
+                ExplicitMappingConsumptionClaim.Protocol.V1);
         int inserted = jdbc.update("""
                 INSERT INTO typed_mapping_explicit_consumptions
                 (grant_id, recommendation_id, project_id, work_item_id, intended_actor_id,
