@@ -2390,6 +2390,15 @@ class OpenRosaRealHttpIntegrationTest {
 
     @Test
     void u06ExplicitInspectionReusesIndependentReviewerAndExactScope() throws Exception {
+        exerciseExplicitConsumption(false);
+    }
+
+    @Test
+    void u06CommittedMobileV2ConsumptionExcludesCompetingV1() throws Exception {
+        exerciseExplicitConsumption(true);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins) throws Exception {
         var f = m3d4b2bFixture();
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         String base = m3d4b2b2bNativeUrl(f);
@@ -2997,9 +3006,11 @@ class OpenRosaRealHttpIntegrationTest {
         var consumptionPool = java.util.concurrent.Executors.newFixedThreadPool(2);
         org.odk.platform.service.ExplicitMappingConsumptionService.Receipt consumptionReceipt;
         try {
-            var winner = consumptionPool.submit(() -> withWebAuthentication(f.signerToken(),
-                    () -> consumptionRollback.execute(tx -> {
-                        var firstConsumption = consume.apply(consumptionRequest);
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingConsumptionService.Receipt>
+                    win = () -> consumptionRollback.execute(tx -> {
+                        var firstConsumption = mobileWins ?
+                                v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request) :
+                                consume.apply(consumptionRequest);
                         consumptionInserted.countDown();
                         try {
                             assertTrue(releaseConsumption.await(10, java.util.concurrent.TimeUnit.SECONDS));
@@ -3008,13 +3019,24 @@ class OpenRosaRealHttpIntegrationTest {
                             throw new IllegalStateException(ex);
                         }
                         return firstConsumption;
-                    })));
+                    });
+            var winner = consumptionPool.submit(() -> mobileWins ?
+                    withMobileAuthentication(authorization, win) :
+                    withWebAuthentication(f.signerToken(), win));
             assertTrue(consumptionInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
-            var competitor = consumptionPool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+            java.util.function.Supplier<Boolean> compete = () -> {
                 competingConsumptionStarted.countDown();
-                assertThrows(IllegalStateException.class, () -> consume.apply(UUID.randomUUID()));
+                if (mobileWins) {
+                    assertThrows(IllegalStateException.class, () -> consume.apply(UUID.randomUUID()));
+                } else {
+                    assertThrows(IllegalStateException.class, () ->
+                            v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, UUID.randomUUID()));
+                }
                 return Boolean.TRUE;
-            }));
+            };
+            var competitor = consumptionPool.submit(() -> mobileWins ?
+                    withWebAuthentication(f.signerToken(), compete) :
+                    withMobileAuthentication(authorization, compete));
             assertTrue(competingConsumptionStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
             releaseConsumption.countDown();
             consumptionReceipt = winner.get(30, java.util.concurrent.TimeUnit.SECONDS);
@@ -3024,9 +3046,10 @@ class OpenRosaRealHttpIntegrationTest {
             consumptionPool.shutdownNow();
             assertTrue(consumptionPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
         }
-        assertEquals(identity.grantId(), consumptionReceipt.grantId());
+        assertEquals(mobileWins ? v2Envelope.scope().mapping().identity().grantId() : identity.grantId(),
+                consumptionReceipt.grantId());
         assertEquals(rec, consumptionReceipt.recommendationId());
-        assertEquals(consumptionRequest, consumptionReceipt.requestId());
+        assertEquals(mobileWins ? v2Request : consumptionRequest, consumptionReceipt.requestId());
         assertThrows(IllegalStateException.class, () -> withMobileAuthentication(authorization,
                 () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
@@ -3040,8 +3063,11 @@ class OpenRosaRealHttpIntegrationTest {
                 () -> consume.apply(consumptionRequest)));
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
                 () -> consume.apply(UUID.randomUUID())));
-        assertEquals(1, jdbcTemplate.queryForObject(
+        assertEquals(mobileWins ? 0 : 1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+        assertEquals(mobileWins ? 1 : 0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
                 Integer.class, rec));
 
         var withdrawReason = org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY;
@@ -3069,10 +3095,11 @@ class OpenRosaRealHttpIntegrationTest {
                         connection.getMetaData().getDatabaseProductName());
         if ("PostgreSQL".equals(databaseProduct)) {
             for (String table : List.of("typed_mapping_verified_consent",
-                    "typed_mapping_verified_consent_withdrawals", "typed_mapping_explicit_consumptions",
+                    "typed_mapping_verified_consent_withdrawals",
+                    mobileWins ? "typed_mapping_consent_bound_consumptions" : "typed_mapping_explicit_consumptions",
                     "typed_mapping_consent_bound_registry")) {
                 for (String mutation : List.of(
-                        "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
+                        "UPDATE " + table + " SET recommendation_id=recommendation_id WHERE recommendation_id=?",
                         "DELETE FROM " + table + " WHERE recommendation_id=?")) {
                     var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
                             () -> jdbcTemplate.update(mutation, rec));
