@@ -14,8 +14,8 @@ import java.util.HexFormat;
 import java.util.UUID;
 
 /**
- * Read-only mobile registry integrity check. This deliberately does not
- * reconstruct native schema/reviewer policy or grant operational authority.
+ * Read-only mobile registry, native schema and reviewer integrity check.
+ * Neither version grants operational authority.
  * Never use a positive result as an authorization or consumption decision.
  */
 @Service
@@ -38,7 +38,20 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Evidence inspect(UUID project, UUID work, ExplicitMappingAuthorizationEnvelope.Envelope envelope) {
         if (envelope == null) return new Evidence(null, "BLOCKED_MISSING_ENVELOPE");
-        var scope = envelope.scope();
+        return inspectEvidence(project, work, envelope.scope(),
+                envelope.signatureBase64Url(), null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Evidence inspectV2(UUID project, UUID work, ExplicitMappingConsentBoundEnvelope.Envelope envelope) {
+        if (envelope == null) return new Evidence(null, "BLOCKED_MISSING_ENVELOPE");
+        return inspectEvidence(project, work, envelope.scope().mapping(),
+                envelope.signatureBase64Url(), envelope.scope().consent());
+    }
+
+    private Evidence inspectEvidence(UUID project, UUID work,
+            ExplicitMappingAuthorizationEnvelope.Scope scope, String signatureBase64Url,
+            ExplicitMappingConsentBoundEnvelope.ConsentBinding binding) {
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
         UUID grant = identity.grantId();
@@ -52,14 +65,19 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             if (!recommendations.matchesLiveFingerprints(identity) ||
                     !reviewers.recordedReviewersEligible(identity) ||
                     !recommendations.matchesRecordedProposal(scope)) return blocked(grant);
-            byte[] canonical = ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope);
-            byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
+            byte[] canonical = binding == null ? ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope) :
+                    ExplicitMappingConsentBoundEnvelope.canonicalBytes(
+                            new ExplicitMappingConsentBoundEnvelope.Scope(scope, binding));
+            byte[] signature = Base64.getUrlDecoder().decode(signatureBase64Url);
             var verifier = Signature.getInstance("Ed25519");
             verifier.initVerify(key.get().publicKey());
             verifier.update(canonical);
             if (!verifier.verify(signature)) return blocked(grant);
+            // The registry name is selected exclusively by the internal protocol version.
+            String registry = binding == null ? "typed_mapping_explicit_grant_registry" :
+                    "typed_mapping_consent_bound_registry";
             Integer matches = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry r
+                    SELECT COUNT(*) FROM %s r
                     JOIN typed_mapping_explicit_endorsements e ON e.recommendation_id=r.recommendation_id
                     JOIN typed_mapping_consent_evidence c ON c.recommendation_id=r.recommendation_id
                     JOIN typed_mapping_verified_consent v ON v.recommendation_id=r.recommendation_id
@@ -78,14 +96,29 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_final_denials x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_verified_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
-                      AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_consumptions x WHERE x.grant_id=r.grant_id)
-                    """, Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
+                      AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_consumptions x WHERE x.recommendation_id=r.recommendation_id)
+                    """.formatted(registry), Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
                     hash(canonical), hash(signature), identity.originalReviewerId(), identity.finalSignerId(),
                     identity.recommendationEvidenceSha256(), scope.manifest().sha256(), scope.endorsementSha256(),
                     scope.consentEvidenceSha256(), scope.consentExpiresAt().getEpochSecond(),
                     project, work, scope.intendedActorId(), identity.sourceSubmissionId(),
                     identity.targetFormVersionId(), now.getEpochSecond(), now.getEpochSecond());
             if (matches == null || matches != 1) return blocked(grant);
+            if (binding != null) {
+                Integer bound = jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM typed_mapping_consent_bound_registry r
+                        JOIN typed_mapping_verified_consent v ON v.recommendation_id=r.recommendation_id
+                        WHERE r.grant_id=? AND r.project_id=? AND r.work_item_id=? AND r.intended_actor_id=?
+                          AND r.verification_evidence_sha256=v.verification_evidence_sha256
+                          AND v.subject_reference_sha256=? AND v.verification_evidence_sha256=?
+                          AND v.verifier_reference=? AND v.verified_epoch_second=? AND v.expires_epoch_second=?
+                        """, Integer.class, grant, project, work, scope.intendedActorId(),
+                        binding.subjectReferenceSha256(), binding.verificationEvidenceSha256(),
+                        binding.verifierReference(), binding.verifiedAt().getEpochSecond(),
+                        binding.expiresAt().getEpochSecond());
+                if (bound == null || bound != 1 ||
+                        now.isBefore(binding.verifiedAt()) || !now.isBefore(binding.expiresAt())) return blocked(grant);
+            }
             // Recompute persisted evidence instead of relying on matching
             // stored fingerprints alone. Domain encodings match the issuer.
             var attestations = jdbc.query("""
@@ -109,7 +142,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                     !consent.equals(scope.consentEvidenceSha256())) return blocked(grant);
 
             if (!nativeInspection.matchesLiveNativeRules(scope)) return blocked(grant);
-            return new Evidence(grant, "MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY");
+            return new Evidence(grant, binding == null ? "MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY" :
+                    "MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY");
         } catch (Exception failure) {
             return blocked(grant);
         }
