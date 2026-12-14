@@ -52,5 +52,39 @@ class ExplicitMappingNativeValueProbeTest {
         assertFalse(ExplicitMappingNativeValueProbe.accepts(source, target + " ", xml, scope, loader));
         assertFalse(ExplicitMappingNativeValueProbe.accepts(source, target, xml + " ", scope, loader));
         assertFalse(ExplicitMappingNativeValueProbe.accepts(source, target, null, scope, loader));
+
+        // Synthetic receipt and signature test framing only; neither confers authority.
+        var binding = new ExplicitMappingConsentBoundEnvelope.ConsentBinding(
+                "8".repeat(64), "7".repeat(64), "synthetic-verifier",
+                now.minusSeconds(10), now.plusSeconds(90));
+        var envelope = new ExplicitMappingConsentBoundEnvelope.Envelope(
+                new ExplicitMappingConsentBoundEnvelope.Scope(scope, binding),
+                java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[64]));
+        var receipt = new ExplicitMappingConsumptionService.Receipt(UUID.randomUUID(),
+                grant.grantId(), grant.recommendationId(), UUID.randomUUID());
+        var candidate = ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                envelope, receipt, source, target, xml, loader);
+        assertEquals(java.util.Map.of("/data/renamed", " synthetic answer "), candidate.answers());
+        assertFalse(candidate.canTransfer());
+        assertFalse(candidate.canSubmit());
+        assertEquals("RestrictedDeliveryCandidate[redacted]", candidate.toString());
+        assertThrows(UnsupportedOperationException.class,
+                () -> candidate.answers().put("/data/extra", "unexpected"));
+        assertEquals(candidate.commitmentSha256(),
+                ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                        envelope, receipt, source, target, xml, loader).commitmentSha256());
+        var changedRequest = new ExplicitMappingConsumptionService.Receipt(receipt.receiptId(),
+                receipt.grantId(), receipt.recommendationId(), UUID.randomUUID());
+        assertNotEquals(candidate.commitmentSha256(),
+                ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                        envelope, changedRequest, source, target, xml, loader).commitmentSha256());
+        var wrongGrant = new ExplicitMappingConsumptionService.Receipt(receipt.receiptId(),
+                UUID.randomUUID(), receipt.recommendationId(), receipt.requestId());
+        assertThrows(IllegalArgumentException.class,
+                () -> ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                        envelope, wrongGrant, source, target, xml, loader));
+        assertThrows(IllegalArgumentException.class,
+                () -> ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                        envelope, receipt, source, target, xml + " ", loader));
     }
 }
