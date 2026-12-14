@@ -326,6 +326,58 @@ public class TypedMappingRecommendationService {
                 sha256(data.targetXForm()).equals(identity.targetXFormSha256());
     }
 
+    // Read-only integrity of the recorded recommendation and bound proposal.
+    // This does not establish caller eligibility or native mapping authority.
+    boolean matchesRecordedProposal(ExplicitMappingAuthorizationEnvelope.Scope scope) {
+        var id = scope.identity();
+        var rows = jdbc.query("""
+                SELECT r.client_request_id, r.reason_code, r.evidence_sha256,
+                       r.source_submission_id, r.target_form_version_id, r.source_instance_id,
+                       r.source_xml_sha256, r.source_xform_sha256, r.target_xform_sha256,
+                       p.manifest_sha256, p.manifest_canonical, p.recommendation_sha256, p.recorded_by
+                FROM typed_mapping_review_recommendations r
+                JOIN typed_mapping_explicit_proposals p ON p.recommendation_id=r.id
+                WHERE r.id=? AND r.project_id=? AND r.work_item_id=? AND r.reviewer_user_id=?
+                """, (rs, n) -> new RecordedProposal(rs.getString(1), rs.getString(2), rs.getString(3),
+                    new RecommendationContext(id.projectId(), id.workId(), id.originalReviewerId(),
+                        rs.getObject(4, UUID.class), rs.getObject(5, UUID.class), rs.getString(6),
+                        rs.getString(7), rs.getString(8), rs.getString(9),
+                        "REVIEW_RECOMMENDATION_ONLY", false, false, false),
+                    rs.getString(10), rs.getString(11), rs.getString(12), rs.getObject(13, UUID.class)),
+                id.recommendationId(), id.projectId(), id.workId(), id.originalReviewerId());
+        if (rows.size()!=1) return false;
+        var row = rows.get(0);
+        var ctx = row.context();
+        var manifest = scope.manifest();
+        if (!ReasonCode.EXPLICIT_RULE_REVIEW_NEEDED.name().equals(row.reason()) ||
+                row.requestId()==null || !SAFE_KEY.matcher(row.requestId()).matches() ||
+                !id.recommendationEvidenceSha256().equals(row.digest()) ||
+                !id.recommendationEvidenceSha256().equals(row.proposalDigest()) ||
+                !id.originalReviewerId().equals(row.recordedBy()) ||
+                !id.sourceSubmissionId().equals(ctx.sourceSubmissionId()) ||
+                !id.targetFormVersionId().equals(ctx.targetFormVersionId()) ||
+                !id.sourceInstanceId().equals(ctx.sourceInstanceId()) ||
+                !id.sourceXmlSha256().equals(ctx.sourceXmlSha256()) ||
+                !id.sourceXFormSha256().equals(ctx.sourceXFormSha256()) ||
+                !id.targetXFormSha256().equals(ctx.targetXFormSha256()) ||
+                !manifest.sha256().equals(row.manifestHash()) ||
+                !new String(manifest.canonicalBytes(), StandardCharsets.US_ASCII).equals(row.canonical()))
+            return false;
+        var decisions = storedDecisions(id.recommendationId());
+        if (decisions.isEmpty() || decisions.size()>30 ||
+                !row.digest().equals(digest(ctx, row.requestId(), ReasonCode.EXPLICIT_RULE_REVIEW_NEEDED, decisions)))
+            return false;
+        var targets = decisions.entrySet().stream()
+                .filter(e -> e.getValue()==Disposition.ESCALATE_FOR_RULE_REVIEW)
+                .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet());
+        return targets.equals(manifest.rules().stream().map(ExplicitMappingManifest.FieldRule::targetPath)
+                .collect(java.util.stream.Collectors.toSet()));
+    }
+
+    private record RecordedProposal(String requestId, String reason, String digest,
+            RecommendationContext context, String manifestHash, String canonical,
+            String proposalDigest, UUID recordedBy) { }
+
     private SourceData sourceData(UUID projectId, UUID workId) {
         List<SourceData> matches = jdbc.query("""
                 SELECT w.source_submission_id, w.source_instance_id, w.target_form_version_id,
