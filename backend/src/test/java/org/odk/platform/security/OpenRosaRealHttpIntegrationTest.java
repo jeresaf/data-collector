@@ -2708,11 +2708,11 @@ class OpenRosaRealHttpIntegrationTest {
                 };
         var consumptionRollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
         withWebAuthentication(f.signerToken(), () -> consumptionRollback.execute(tx -> {
-            var receipt = consume.apply(consumptionRequest);
-            assertFalse(receipt.canReadHistoricalAnswers());
+            var consumptionReceipt = consume.apply(consumptionRequest);
+            assertFalse(consumptionReceipt.canReadHistoricalAnswers());
             assertEquals(1, jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE receipt_id=?",
-                    Integer.class, receipt.receiptId()));
+                    Integer.class, consumptionReceipt.receiptId()));
             tx.setRollbackOnly();
             return Boolean.TRUE;
         }));
@@ -2729,13 +2729,13 @@ class OpenRosaRealHttpIntegrationTest {
             return Boolean.TRUE;
         }));
         assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
-        var receipt = withWebAuthentication(f.signerToken(), () -> consume.apply(consumptionRequest));
-        assertEquals(identity.grantId(), receipt.grantId());
-        assertEquals(rec, receipt.recommendationId());
-        assertEquals(consumptionRequest, receipt.requestId());
-        assertFalse(receipt.canTransfer());
-        assertFalse(receipt.canSubmit());
-        assertFalse(receipt.canIssueGrant());
+        var consumptionReceipt = withWebAuthentication(f.signerToken(), () -> consume.apply(consumptionRequest));
+        assertEquals(identity.grantId(), consumptionReceipt.grantId());
+        assertEquals(rec, consumptionReceipt.recommendationId());
+        assertEquals(consumptionRequest, consumptionReceipt.requestId());
+        assertFalse(consumptionReceipt.canTransfer());
+        assertFalse(consumptionReceipt.canSubmit());
+        assertFalse(consumptionReceipt.canIssueGrant());
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
                 () -> consume.apply(consumptionRequest)));
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
