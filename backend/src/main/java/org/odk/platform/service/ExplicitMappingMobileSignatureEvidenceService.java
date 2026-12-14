@@ -26,6 +26,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     private final ExplicitMappingTrustKeyResolver keys;
     private final TypedMappingRecommendationService recommendations;
     private final TypedMappingReviewerEligibilityService reviewers;
+    private final NativeTypedMappingInspectionService nativeInspection;
 
     public record Evidence(UUID grantId, String state) {
         public boolean canReadHistoricalAnswers() { return false; }
@@ -107,6 +108,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             if (!endorsement.equals(scope.endorsementSha256()) ||
                     !consent.equals(scope.consentEvidenceSha256())) return blocked(grant);
 
+            if (!nativeInspection.matchesLiveNativeRules(scope)) return blocked(grant);
             return new Evidence(grant, "MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY");
         } catch (Exception failure) {
             return blocked(grant);
