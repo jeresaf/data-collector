@@ -25,6 +25,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     private final ExplicitMappingMobileScopeService mobile;
     private final ExplicitMappingTrustKeyResolver keys;
     private final TypedMappingRecommendationService recommendations;
+    private final TypedMappingReviewerEligibilityService reviewers;
 
     public record Evidence(UUID grantId, String state) {
         public boolean canReadHistoricalAnswers() { return false; }
@@ -47,7 +48,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                 now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
                 !now.isBefore(scope.consentExpiresAt())) return blocked(grant);
         try {
-            if (!recommendations.matchesLiveFingerprints(identity)) return blocked(grant);
+            if (!recommendations.matchesLiveFingerprints(identity) ||
+                    !reviewers.recordedReviewersEligible(identity)) return blocked(grant);
             byte[] canonical = ExplicitMappingAuthorizationEnvelope.canonicalBytes(scope);
             byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
             var verifier = Signature.getInstance("Ed25519");
