@@ -97,6 +97,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_verified_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_consumptions x WHERE x.recommendation_id=r.recommendation_id)
+                      AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions x WHERE x.recommendation_id=r.recommendation_id)
                     """.formatted(registry), Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
                     hash(canonical), hash(signature), identity.originalReviewerId(), identity.finalSignerId(),
                     identity.recommendationEvidenceSha256(), scope.manifest().sha256(), scope.endorsementSha256(),
