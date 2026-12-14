@@ -2561,6 +2561,31 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?", Integer.class, rec));
 
+        // Production PostgreSQL migrations enforce append-only history.
+        // H2 is a disposable schema mirror and does not implement PL/pgSQL triggers.
+        String databaseProduct = jdbcTemplate.execute(
+                (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                        connection.getMetaData().getDatabaseProductName());
+        if ("PostgreSQL".equals(databaseProduct)) {
+            for (String table : List.of("typed_mapping_verified_consent",
+                    "typed_mapping_verified_consent_withdrawals")) {
+                for (String mutation : List.of(
+                        "UPDATE " + table + " SET verification_evidence_sha256=verification_evidence_sha256 WHERE recommendation_id=?",
+                        "DELETE FROM " + table + " WHERE recommendation_id=?")) {
+                    var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                            () -> jdbcTemplate.update(mutation, rec));
+                    assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                            rejected.toString());
+                }
+                var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                        () -> jdbcTemplate.execute("TRUNCATE TABLE " + table + " CASCADE"));
+                assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                        rejected.toString());
+                assertEquals(1, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM " + table + " WHERE recommendation_id=?", Integer.class, rec));
+            }
+        }
+
         // Synthetic signing only: never enroll a production key or expose
         // an issuance endpoint. The explicit registry must be separate.
         var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
