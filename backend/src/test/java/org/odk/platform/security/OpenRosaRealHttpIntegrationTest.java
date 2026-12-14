@@ -2718,6 +2718,29 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(mobileSignatureProof.canReadHistoricalAnswers());
         assertFalse(mobileSignatureProof.canTransfer());
         assertFalse(mobileSignatureProof.canSubmit());
+        // Change live XML without changing its registered fingerprint.
+        UUID historicVersionForDrift = jdbcTemplate.queryForObject(
+                "SELECT source_form_version_id FROM record_work_items WHERE id=?", UUID.class, work);
+        for (var drift : java.util.List.of(
+                java.util.Map.entry("submissions", identity.sourceSubmissionId()),
+                java.util.Map.entry("form_versions", historicVersionForDrift),
+                java.util.Map.entry("form_versions", identity.targetFormVersionId()))) {
+            String originalXmlForDrift = jdbcTemplate.queryForObject(
+                    "SELECT xml_content FROM " + drift.getKey() + " WHERE id=?", String.class, drift.getValue());
+            assertNotNull(originalXmlForDrift);
+            try {
+                jdbcTemplate.update("UPDATE " + drift.getKey() + " SET xml_content=? WHERE id=?",
+                        originalXmlForDrift + "\n<!-- synthetic drift -->", drift.getValue());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, inspectMobileSignature).state());
+            } finally {
+                jdbcTemplate.update("UPDATE " + drift.getKey() + " SET xml_content=? WHERE id=?",
+                        originalXmlForDrift, drift.getValue());
+            }
+            assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        }
+
         byte[] alteredMobileSignature = signature.clone();
         alteredMobileSignature[0] ^= 1;
         var alteredMobileEnvelope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope(
@@ -2781,6 +2804,8 @@ class OpenRosaRealHttpIntegrationTest {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
                     "0".repeat(64), rec);
             assertEquals(409, m3d4b2Post(consentUrl + "/inspect", f.signerToken(), scope.toString()).statusCode());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
         } finally {
             jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
                     "e".repeat(64), rec);
