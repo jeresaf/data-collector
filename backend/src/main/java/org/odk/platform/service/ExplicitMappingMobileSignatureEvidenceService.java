@@ -83,12 +83,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         try {
             var scope = envelope.scope().mapping();
             var identity = scope.identity();
-            var data = recommendations.sourceData(project, work);
-            if (!identity.sourceSubmissionId().equals(data.sourceSubmissionId()) ||
-                    !identity.targetFormVersionId().equals(data.targetFormVersionId()) ||
-                    !identity.sourceInstanceId().equals(data.sourceInstanceId()) ||
-                    !nativeInspection.rehearseRestrictedValues(envelope, receipt, data.sourceXForm(),
-                            data.targetXForm(), data.sourceXml()))
+            if (!recommendations.rehearseRestrictedValues(envelope, receipt, nativeInspection))
                 return blocked(proof.grantId());
             Instant now = Instant.now();
             if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||

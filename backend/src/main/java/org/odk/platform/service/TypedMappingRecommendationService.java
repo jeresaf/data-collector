@@ -314,6 +314,20 @@ public class TypedMappingRecommendationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Recommendation has a final denial veto");
     }
 
+    // Keep raw source data private to the recommendation service. This rehearsal
+    // is invoked only after committed mobile evidence inspection in the same snapshot.
+    boolean rehearseRestrictedValues(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt,
+            NativeTypedMappingInspectionService nativeInspection) {
+        var identity = envelope.scope().mapping().identity();
+        var data = sourceData(identity.projectId(), identity.workId());
+        return identity.sourceSubmissionId().equals(data.sourceSubmissionId()) &&
+                identity.targetFormVersionId().equals(data.targetFormVersionId()) &&
+                identity.sourceInstanceId().equals(data.sourceInstanceId()) &&
+                nativeInspection.rehearseRestrictedValues(envelope, receipt, data.sourceXForm(),
+                        data.targetXForm(), data.sourceXml());
+    }
+
     // Package-internal, answer-free fingerprint projection for mobile evidence.
     // Caller must independently establish mobile identity and assignment.
     boolean matchesLiveFingerprints(SignedMappingGrantVerifier.Grant identity) {
