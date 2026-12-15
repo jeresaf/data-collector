@@ -167,7 +167,7 @@ class ExplicitMappingAuthorizationEnvelopeTest {
                 deliveryReceipt.recommendationId(), new UUID(0, 13));
         assertNotEquals(deliveryHash, ExplicitMappingRestrictedDeliveryCandidate.commitment(
                 deliveryEnvelope, changedRequest, answers));
-        for (String invalid : List.of("", "   ", "x".repeat(16_385), String.valueOf((char) 0xd800))) {
+        for (String invalid : List.of("", "   ", String.valueOf((char) 0x00a0), "x".repeat(16_385), String.valueOf((char) 0xd800))) {
             assertThrows(IllegalArgumentException.class, () -> ExplicitMappingRestrictedDeliveryCandidate.commitment(
                     deliveryEnvelope, deliveryReceipt, java.util.Map.of("/data/renamed", invalid)));
         }
