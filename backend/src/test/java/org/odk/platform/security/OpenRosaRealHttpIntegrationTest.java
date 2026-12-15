@@ -84,6 +84,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
+    @Autowired private org.odk.platform.service.ExplicitMappingCustodyPossessionLedger custodyPossession;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -4311,12 +4312,18 @@ class OpenRosaRealHttpIntegrationTest {
             String proposalHash, String reviewHash, String keyHash) {}
 
     private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal() throws Exception {
+        return m3d4c2b2b1ReviewedProposal(null);
+    }
+
+    private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal(java.security.KeyPair syntheticKey) throws Exception {
         String proposer = m3d4bReviewerToken();
         String reviewer = m3d4b2bFinalSignerToken();
         String witness = m3d4c2b2b1WitnessToken();
         String keyId = "ceremony-untrusted-" + UUID.randomUUID();
-        var proposed = m3d4b2Post(m3d4c2b2aKeyReviewUrl(), proposer,
-            m3d4c2b2aProposal(keyId, "p-" + UUID.randomUUID()).toString());
+        var proposalBody = m3d4c2b2aProposal(keyId, "p-" + UUID.randomUUID());
+        if (syntheticKey != null) proposalBody.put("publicKeySpkiBase64Url",
+                Base64.getUrlEncoder().withoutPadding().encodeToString(syntheticKey.getPublic().getEncoded()));
+        var proposed = m3d4b2Post(m3d4c2b2aKeyReviewUrl(), proposer, proposalBody.toString());
         assertEquals(201, proposed.statusCode(), proposed.body());
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var json = mapper.readTree(proposed.body());
@@ -4412,6 +4419,67 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(0, jdbcTemplate.queryForObject("""
             SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id = ?
             """, Integer.class, f.keyId()));
+    }
+
+    @Test
+    void custodyPossessionConsumesOneDurableNonceWithoutActivatingTrust() throws Exception {
+        var key = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var f = m3d4c2b2b1ReviewedProposal(key);
+        var response = m3d4b2Post(m3d4c2b2b1CeremonyUrl(f.id()), f.witnessToken(),
+                m3d4c2b2b1Body(f).toString());
+        assertEquals(201, response.statusCode(), response.body());
+        var packet = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
+        var ceremony = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
+                TEST_PROJECT_ID, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                packet.get("commitmentSha256").asText(), "e".repeat(64));
+        var substituted = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
+                TEST_PROJECT_ID, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                packet.get("commitmentSha256").asText(), "f".repeat(64));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(substituted));
+        var challenge = custodyPossession.issue(ceremony);
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(ceremony));
+        var signer = java.security.Signature.getInstance("Ed25519");
+        signer.initSign(key.getPrivate());
+        signer.update(org.odk.platform.service.ExplicitMappingCustodyPreflight.canonicalBytes(challenge));
+        String signature = Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
+        var changed = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Challenge(
+                ceremony, "1".repeat(64), challenge.issuedAt(), challenge.expiresAt());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(changed, signature));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(challenge, signature + "="));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_possessions WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Boolean> consume = () -> {
+                try {
+                    var evidence = custodyPossession.record(challenge, signature);
+                    assertTrue(evidence.proofOfPossession());
+                    assertFalse(evidence.trustedKeyRegistered());
+                    assertFalse(evidence.independentlyAttested());
+                    assertFalse(evidence.canIssueGrant());
+                    assertFalse(evidence.canSubmit());
+                    return true;
+                } catch (IllegalStateException rejected) {
+                    return false;
+                }
+            };
+            var first = pool.submit(consume);
+            var second = pool.submit(consume);
+            assertNotEquals(first.get(20, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(20, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(challenge, signature));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(ceremony));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_possessions WHERE request_id=? AND nonce=?",
+                Integer.class, ceremony.requestId(), challenge.nonce()));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
+                Integer.class, f.keyId()));
     }
 
     @Test
