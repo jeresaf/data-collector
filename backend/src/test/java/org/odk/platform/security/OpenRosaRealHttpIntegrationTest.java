@@ -3341,6 +3341,55 @@ class OpenRosaRealHttpIntegrationTest {
                     v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
                     signedIdentity.targetFormVersionId(), formId, newInstance, wire);
             try {
+                // Hold the original row as protected intake would. Evidence
+                // rehearsal must wait for the source mutation to finish.
+                var sourceProbeStarted = new java.util.concurrent.CountDownLatch(1);
+                var sourceProbeFinished = new java.util.concurrent.CountDownLatch(1);
+                var sourceProbePool = java.util.concurrent.Executors.newSingleThreadExecutor();
+                try {
+                    var sourceProbe = consumptionRollback.execute(tx -> {
+                        assertEquals(signedIdentity.sourceSubmissionId(), jdbcTemplate.queryForObject(
+                                "SELECT id FROM submissions WHERE id=? FOR UPDATE", UUID.class,
+                                signedIdentity.sourceSubmissionId()));
+                        var pending = sourceProbePool.submit(() -> {
+                            sourceProbeStarted.countDown();
+                            try {
+                                return withMobileAuthentication(authorization, provenance);
+                            } finally {
+                                sourceProbeFinished.countDown();
+                            }
+                        });
+                        try {
+                            assertTrue(sourceProbeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                            assertFalse(sourceProbeFinished.await(250, java.util.concurrent.TimeUnit.MILLISECONDS),
+                                    "Amendment provenance must wait for the original-submission lock");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                        return pending;
+                    });
+                    assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY",
+                            sourceProbe.get(30, java.util.concurrent.TimeUnit.SECONDS).state());
+                } finally {
+                    sourceProbePool.shutdownNow();
+                    assertTrue(sourceProbePool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+                }
+                // The ordinary protected amendment gate rejects previously
+                // archived originals. Identical source XML alone is insufficient.
+                UUID archivedRevision = UUID.randomUUID();
+                jdbcTemplate.update("""
+                        INSERT INTO submission_versions
+                        (id, submission_id, version_number, xml_content, instance_id, submitted_at)
+                        SELECT ?, id, 1, xml_content, instance_id, CURRENT_TIMESTAMP
+                        FROM submissions WHERE id=?
+                        """, archivedRevision, signedIdentity.sourceSubmissionId());
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization, provenance).state());
+                } finally {
+                    jdbcTemplate.update("DELETE FROM submission_versions WHERE id=?", archivedRevision);
+                }
                 var verifiedProvenance = withMobileAuthentication(authorization, provenance);
                 assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY", verifiedProvenance.state());
                 assertFalse(verifiedProvenance.canSubmit());
