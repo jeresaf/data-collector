@@ -85,6 +85,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
     @Autowired private org.odk.platform.service.ExplicitMappingCustodyPossessionLedger custodyPossession;
+    @Autowired private org.odk.platform.service.ExplicitMappingTrustActivationRehearsal activationRehearsal;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -4542,6 +4543,56 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
                 Integer.class, f.keyId()));
+        // Disposable predecessor fixture. The rehearsal must perform the
+        // replacement and revocation in one rollback-only transaction.
+        UUID witnessId = jdbcTemplate.queryForObject("""
+                SELECT witness_user_id FROM typed_mapping_key_ceremony_commitments WHERE request_id=?
+                """, UUID.class, ceremony.requestId());
+        String predecessor = "synthetic-rotation-" + UUID.randomUUID();
+        var oldKey = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] oldSpki = oldKey.getPublic().getEncoded();
+        String predecessorPin = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(oldSpki));
+        var rotationNow = java.time.Instant.now();
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_trust_keys
+                (key_id,project_id,public_key_spki,valid_from,valid_until,registered_by)
+                VALUES (?,?,?,?,?,?)
+                """,predecessor,TEST_PROJECT_ID,oldSpki,
+                java.sql.Timestamp.from(rotationNow.minusSeconds(60)),
+                java.sql.Timestamp.from(rotationNow.plusSeconds(600)),witnessId);
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingTrustActivationRehearsal.Evidence>
+                rotation = () -> activationRehearsal.rehearseRotation(statement,signedAttestation,
+                    verifierSpki,verifierPin,provider,policy,witnessId,predecessor,predecessorPin);
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.reviewerToken(),rotation));
+        assertThrows(IllegalStateException.class, () -> withMobileAuthentication(authorization,rotation));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(), () ->
+                activationRehearsal.rehearseRotation(statement,signedAttestation,verifierSpki,verifierPin,
+                    provider,policy,witnessId,predecessor,"0".repeat(64))));
+        var rehearsed = withWebAuthentication(f.witnessToken(),rotation);
+        assertEquals("ROTATION_TRANSACTION_REHEARSED_ROLLBACK_ONLY",rehearsed.state());
+        assertFalse(rehearsed.trustedKeyRegistered());
+        assertFalse(rehearsed.canIssueGrant());
+        assertFalse(rehearsed.canSubmit());
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?",Integer.class,predecessor));
+        assertEquals(1,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,predecessor));
+        // Stale membership must fail even when the attestation remains valid.
+        jdbcTemplate.update("UPDATE project_members SET is_active=FALSE WHERE project_id=? AND user_id=?",
+                TEST_PROJECT_ID,witnessId);
+        try {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(),rotation));
+        } finally {
+            jdbcTemplate.update("UPDATE project_members SET is_active=TRUE WHERE project_id=? AND user_id=?",
+                    TEST_PROJECT_ID,witnessId);
+        }
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?",Integer.class,predecessor));
     }
 
     @Test
