@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true"}
+    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true"}
 )
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
