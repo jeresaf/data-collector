@@ -18,6 +18,7 @@ import java.util.UUID;
 public class XFormService {
 
     private final XFormRepository xFormRepository;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     @Transactional(readOnly = true)
     public Optional<XForm> findById(UUID id) {
@@ -55,10 +56,14 @@ public class XFormService {
     }
 
     public XForm save(XForm form) {
+        if (form == null || form.getProject() == null || form.getProject().getId() == null)
+            throw new IllegalArgumentException("Form project is required");
+        mutationLocks.lockProject(form.getProject().getId());
         return xFormRepository.save(form);
     }
 
     public void deleteById(UUID id) {
+        mutationLocks.lockProjectForForm(id);
         xFormRepository.deleteById(id);
     }
 

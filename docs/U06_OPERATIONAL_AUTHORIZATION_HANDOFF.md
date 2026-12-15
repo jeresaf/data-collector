@@ -56,3 +56,21 @@ read-only. The rehearsal returns evidence state only; no answer endpoint is adde
 Exact-commit H2/PostgreSQL qualification is pending. Work/key locking does not by
 itself establish serialization against all assignment, form, or reviewer changes.
 Operational authorization and owner custody gates remain blocked.
+
+
+## Application mutation serialization boundary
+
+Restricted evidence rehearsal now acquires locks in this order: project parent,
+READY work item, assigned mobile actor, both independent web reviewer identities,
+their current project-role rows, then the signing-key row. The project parent lock
+is shared by application writers that can invalidate this evidence: mobile form
+assignment changes, project membership/role changes, XForm changes and form-version
+changes. User and app-user status/identity updates serialize on their own rows.
+The rehearsal rechecks the committed receipt, current consent, reviewer eligibility,
+native schema and key state after acquiring locks and after projection.
+
+This is application-level serialization, not a claim that arbitrary database
+administrators or direct SQL writers are coordinated. Production must deny
+uncontrolled write access to these tables and retain a separately reviewed
+activation/attestation process. No historical-answer endpoint or editor permission
+is enabled by this batch.

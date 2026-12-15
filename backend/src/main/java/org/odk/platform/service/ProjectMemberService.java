@@ -33,6 +33,7 @@ public class ProjectMemberService {
 
     private final JdbcTemplate jdbcTemplate;
     private final AuditService auditService;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     @Transactional(readOnly = true)
     public List<ProjectMemberView> listMembers(UUID projectId) {
@@ -129,6 +130,7 @@ public class ProjectMemberService {
             UUID roleId,
             UUID assignedBy) {
 
+        mutationLocks.lockProject(projectId);
         requireProject(projectId);
         UserCandidate user = requireActiveUser(userId);
         ProjectRoleOption role = requireAssignableRole(roleId);
@@ -204,6 +206,7 @@ public class ProjectMemberService {
     }
 
     public void removeMember(UUID projectId, UUID memberId) {
+        mutationLocks.lockProject(projectId);
         ProjectMemberView member = findActiveMember(projectId, memberId);
 
         int updated = jdbcTemplate.update("""

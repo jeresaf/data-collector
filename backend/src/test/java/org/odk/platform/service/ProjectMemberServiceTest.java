@@ -43,7 +43,8 @@ class ProjectMemberServiceTest {
                 .build();
 
         jdbcTemplate = new JdbcTemplate(database);
-        service = new ProjectMemberService(jdbcTemplate, auditService);
+        service = new ProjectMemberService(jdbcTemplate, auditService,
+                new ExplicitMappingMutationLockService(jdbcTemplate));
 
         createSchema();
         seedData();

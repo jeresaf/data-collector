@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.UUID;
+import java.util.List;
 
 /**
  * Read-only mobile registry, native schema and reviewer integrity check.
@@ -28,6 +29,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     private final TypedMappingRecommendationService recommendations;
     private final TypedMappingReviewerEligibilityService reviewers;
     private final NativeTypedMappingInspectionService nativeInspection;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     public record Evidence(UUID grantId, String state) {
         public boolean canReadHistoricalAnswers() { return false; }
@@ -72,10 +74,10 @@ public class ExplicitMappingMobileSignatureEvidenceService {
 
     /**
      * Internal lock-ordered delivery rehearsal only. No answer, XML or
-     * low-entropy commitment leaves this boundary. Authenticate before
-     * acquiring locks and re-read committed evidence after any lock wait.
-     * Work and key locks serialize established work/key veto writers;
-     * they do not establish serialization of every administrative mutation.
+     * low-entropy commitment leaves this boundary. The project parent lock
+     * serializes application mutations to assignments, schemas and memberships;
+     * identity and role rows are locked separately. All evidence is rechecked
+     * after lock acquisition and after native projection.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW,
             rollbackFor = Exception.class)
@@ -83,24 +85,35 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt) {
         if (envelope == null) return blocked(null);
-        var scope = envelope.scope().mapping();
-        mobile.inspect(project, work, scope);
-        var identity = scope.identity();
+        var identity = envelope.scope().mapping().identity();
         try {
-            TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
-            ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
+            lockRestrictedDeliveryScope(project, work, envelope);
             var evidence = rehearseRestrictedV2(project, work, envelope, receipt, null);
             if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(evidence.state()))
                 return blocked(identity.grantId());
-            // Recheck live identity, exact committed receipt, consent and
-            // key validity after native processing. Never return values.
             var current = inspectCommittedV2(project, work, envelope, receipt);
             if (!"MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(current.state()))
                 return blocked(identity.grantId());
             return evidence;
-        } catch (org.springframework.web.server.ResponseStatusException | IllegalStateException rejected) {
+        } catch (Exception rejected) {
             return blocked(identity.grantId());
         }
+    }
+
+    private void lockRestrictedDeliveryScope(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope) {
+        var scope = envelope.scope().mapping();
+        var identity = scope.identity();
+        // Authenticate before taking shared parent locks, then recheck under
+        // the locks through inspectCommittedV2.
+        mobile.inspect(project, work, scope);
+        mutationLocks.lockProject(project);
+        TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
+        mutationLocks.lockMobileActor(scope.intendedActorId());
+        List<UUID> reviewerIds = List.of(identity.originalReviewerId(), identity.finalSignerId());
+        mutationLocks.lockWebUsers(reviewerIds);
+        mutationLocks.lockReviewerRoles(project, reviewerIds);
+        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
     }
 
     // Internal overload: shares the enclosing caller's transaction; no delivery authority.
@@ -132,7 +145,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
      * receipt or client hash alone is insufficient. No acceptance, delivery,
      * mutation or upload permission is established here.
      */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW,
+            rollbackFor = Exception.class)
     public Evidence rehearseSubmissionV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId, String expectedDeliveryCommitment,
@@ -141,6 +155,13 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         if (expectedDeliveryCommitment == null || !expectedDeliveryCommitment.matches("[0-9a-f]{64}")) {
             if (envelope != null) mobile.inspect(project, work, envelope.scope().mapping());
             return blocked(null);
+        }
+        if (envelope == null) return blocked(null);
+        var identity = envelope.scope().mapping().identity();
+        try {
+            lockRestrictedDeliveryScope(project, work, envelope);
+        } catch (Exception rejected) {
+            return blocked(identity.grantId());
         }
         var proof = rehearseRestrictedV2(project, work, envelope, receipt, expectedDeliveryCommitment);
         if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(proof.state()))
@@ -202,6 +223,9 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
                     !now.isBefore(scope.consentExpiresAt()) ||
                     !now.isBefore(envelope.scope().consent().expiresAt()))
+                return blocked(proof.grantId());
+            var current = inspectCommittedV2(project, work, envelope, receipt);
+            if (!"MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(current.state()))
                 return blocked(proof.grantId());
             return new Evidence(proof.grantId(), "MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY");
         } catch (Exception rejected) {

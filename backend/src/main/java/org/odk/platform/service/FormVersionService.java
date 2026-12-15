@@ -19,6 +19,7 @@ import java.util.UUID;
 public class FormVersionService {
 
     private final FormVersionRepository formVersionRepository;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     public Optional<FormVersion> findById(UUID id) {
         return formVersionRepository.findById(id);
@@ -66,11 +67,16 @@ public class FormVersionService {
 
     @Transactional
     public FormVersion save(FormVersion formVersion) {
+        if (formVersion == null || formVersion.getForm() == null ||
+                formVersion.getForm().getProject() == null || formVersion.getForm().getProject().getId() == null)
+            throw new IllegalArgumentException("Form version project is required");
+        mutationLocks.lockProject(formVersion.getForm().getProject().getId());
         return formVersionRepository.save(formVersion);
     }
 
     @Transactional
     public void deleteById(UUID id) {
+        mutationLocks.lockProjectForVersion(id);
         formVersionRepository.deleteById(id);
     }
 
