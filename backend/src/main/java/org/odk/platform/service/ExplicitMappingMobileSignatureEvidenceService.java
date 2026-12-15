@@ -85,7 +85,11 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt) {
         if (envelope == null) return blocked(null);
-        var identity = envelope.scope().mapping().identity();
+        var scope = envelope.scope().mapping();
+        var identity = scope.identity();
+        // Preserve the authentication failure boundary: unauthenticated
+        // callers must not receive a synthetic evidence-state response.
+        mobile.inspect(project, work, scope);
         try {
             lockRestrictedDeliveryScope(project, work, envelope);
             var evidence = rehearseRestrictedV2(project, work, envelope, receipt, null);
@@ -104,9 +108,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             ExplicitMappingConsentBoundEnvelope.Envelope envelope) {
         var scope = envelope.scope().mapping();
         var identity = scope.identity();
-        // Authenticate before taking shared parent locks, then recheck under
-        // the locks through inspectCommittedV2.
-        mobile.inspect(project, work, scope);
+        // The caller authenticates before entering this helper; committed
+        // evidence is rechecked under the acquired locks.
         mutationLocks.lockProject(project);
         TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
         mutationLocks.lockMobileActor(scope.intendedActorId());
@@ -157,7 +160,9 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             return blocked(null);
         }
         if (envelope == null) return blocked(null);
-        var identity = envelope.scope().mapping().identity();
+        var scope = envelope.scope().mapping();
+        var identity = scope.identity();
+        mobile.inspect(project, work, scope);
         try {
             lockRestrictedDeliveryScope(project, work, envelope);
         } catch (Exception rejected) {

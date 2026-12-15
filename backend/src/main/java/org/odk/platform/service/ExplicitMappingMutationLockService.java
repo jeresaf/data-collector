@@ -83,7 +83,8 @@ public class ExplicitMappingMutationLockService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockReviewerRoles(UUID projectId, List<UUID> reviewerIds) {
-        if (projectId == null || reviewerIds == null || reviewerIds.isEmpty())
+        if (projectId == null || reviewerIds == null || reviewerIds.size() < 2 ||
+                reviewerIds.get(0) == null || reviewerIds.get(1) == null)
             throw new IllegalStateException("Reviewer role scope unavailable");
         List<UUID> roles = jdbc.query("""
                 SELECT DISTINCT role_id
