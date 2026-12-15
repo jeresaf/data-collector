@@ -4317,14 +4317,21 @@ class OpenRosaRealHttpIntegrationTest {
     }
 
     private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal(java.security.KeyPair syntheticKey) throws Exception {
+        return m3d4c2b2b1ReviewedProposal(syntheticKey,TEST_PROJECT_ID,"ROTATION_REVIEW");
+    }
+
+    private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal(java.security.KeyPair syntheticKey,
+            UUID project, String purpose) throws Exception {
         String proposer = m3d4bReviewerToken();
         String reviewer = m3d4b2bFinalSignerToken();
         String witness = m3d4c2b2b1WitnessToken();
         String keyId = "ceremony-untrusted-" + UUID.randomUUID();
         var proposalBody = m3d4c2b2aProposal(keyId, "p-" + UUID.randomUUID());
+        proposalBody.put("purpose",purpose);
+        String enrollmentUrl = m3d4c2b2aKeyReviewUrl().replace(TEST_PROJECT_ID.toString(),project.toString());
         if (syntheticKey != null) proposalBody.put("publicKeySpkiBase64Url",
                 Base64.getUrlEncoder().withoutPadding().encodeToString(syntheticKey.getPublic().getEncoded()));
-        var proposed = m3d4b2Post(m3d4c2b2aKeyReviewUrl(), proposer, proposalBody.toString());
+        var proposed = m3d4b2Post(enrollmentUrl, proposer, proposalBody.toString());
         assertEquals(201, proposed.statusCode(), proposed.body());
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var json = mapper.readTree(proposed.body());
@@ -4334,7 +4341,7 @@ class OpenRosaRealHttpIntegrationTest {
         payload.put("disposition", "REQUIRES_OFFLINE_KEY_CEREMONY");
         payload.put("requestEvidenceSha256", proposalHash);
         var reviewed = m3d4b2Post(
-            m3d4c2b2aKeyReviewUrl() + "/" + id + "/reviews",
+            enrollmentUrl + "/" + id + "/reviews",
             reviewer, payload.toString());
         assertEquals(201, reviewed.statusCode(), reviewed.body());
         var review = mapper.readTree(reviewed.body());
@@ -4424,17 +4431,50 @@ class OpenRosaRealHttpIntegrationTest {
 
     @Test
     void custodyPossessionConsumesOneDurableNonceWithoutActivatingTrust() throws Exception {
+        exerciseCustodyActivation(TEST_PROJECT_ID,"ROTATION_REVIEW");
+    }
+
+    @Test
+    void custodyInitialAndCompromiseActivationAreRollbackOnly() throws Exception {
+        // Isolate these cases from other tests' synthetic trust keys.
+        m3d4bReviewerToken();
+        m3d4b2bFinalSignerToken();
+        m3d4c2b2b1WitnessToken();
+        for (String purpose : List.of("NEW_PROJECT_PILOT","COMPROMISE_REPLACEMENT")) {
+            UUID project = UUID.randomUUID();
+            UUID owner = ensureFixtureOwner();
+            jdbcTemplate.update("""
+                    INSERT INTO projects(id,name,is_active,owner_id,created_by_id,updated_by_id)
+                    VALUES (?,'Synthetic custody isolation',TRUE,?,?,?)
+                    """,project,owner,owner,owner);
+            var members = jdbcTemplate.query("""
+                    SELECT DISTINCT m.user_id,m.role_id FROM project_members m
+                    JOIN roles r ON r.id=m.role_id
+                    WHERE m.project_id=? AND m.is_active=TRUE AND r.project_id IS NULL
+                      AND r.name IN ('PROJECT_MANAGER','PROJECT_ADMIN')
+                    """,(rs,n)->List.of(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class)),TEST_PROJECT_ID);
+            for (var member : members)
+                jdbcTemplate.update("""
+                        INSERT INTO project_members(id,project_id,user_id,role_id,assigned_by,is_active)
+                        VALUES (?,?,?,?,?,TRUE)
+                        """,UUID.randomUUID(),project,member.get(0),member.get(1),owner);
+            exerciseCustodyActivation(project,purpose);
+        }
+    }
+
+    private void exerciseCustodyActivation(UUID project, String purpose) throws Exception {
         var key = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        var f = m3d4c2b2b1ReviewedProposal(key);
-        var response = m3d4b2Post(m3d4c2b2b1CeremonyUrl(f.id()), f.witnessToken(),
+        var f = m3d4c2b2b1ReviewedProposal(key,project,purpose);
+        var response = m3d4b2Post(m3d4c2b2b1CeremonyUrl(f.id()).replace(
+                TEST_PROJECT_ID.toString(),project.toString()), f.witnessToken(),
                 m3d4c2b2b1Body(f).toString());
         assertEquals(201, response.statusCode(), response.body());
         var packet = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
         var ceremony = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
-                TEST_PROJECT_ID, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                project, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
                 packet.get("commitmentSha256").asText(), "e".repeat(64));
         var substituted = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
-                TEST_PROJECT_ID, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                project, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
                 packet.get("commitmentSha256").asText(), "f".repeat(64));
         assertThrows(IllegalStateException.class, () -> custodyPossession.issue(substituted));
         var challenge = custodyPossession.issue(ceremony);
@@ -4548,6 +4588,18 @@ class OpenRosaRealHttpIntegrationTest {
         UUID witnessId = jdbcTemplate.queryForObject("""
                 SELECT witness_user_id FROM typed_mapping_key_ceremony_commitments WHERE request_id=?
                 """, UUID.class, ceremony.requestId());
+        if ("NEW_PROJECT_PILOT".equals(purpose)) {
+            var initial = withWebAuthentication(f.witnessToken(), () ->
+                    activationRehearsal.rehearseInitial(statement,signedAttestation,verifierSpki,
+                            verifierPin,provider,policy,witnessId));
+            assertEquals("INITIAL_ACTIVATION_REHEARSED_ROLLBACK_ONLY",initial.state());
+            assertFalse(initial.trustedKeyRegistered());
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE project_id=?",Integer.class,project));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+        }
         String predecessor = "synthetic-rotation-" + UUID.randomUUID();
         var oldKey = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         byte[] oldSpki = oldKey.getPublic().getEncoded();
@@ -4558,9 +4610,40 @@ class OpenRosaRealHttpIntegrationTest {
                 INSERT INTO typed_mapping_trust_keys
                 (key_id,project_id,public_key_spki,valid_from,valid_until,registered_by)
                 VALUES (?,?,?,?,?,?)
-                """,predecessor,TEST_PROJECT_ID,oldSpki,
+                """,predecessor,project,oldSpki,
                 java.sql.Timestamp.from(rotationNow.minusSeconds(60)),
                 java.sql.Timestamp.from(rotationNow.plusSeconds(600)),witnessId);
+        if ("NEW_PROJECT_PILOT".equals(purpose)) {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(), () ->
+                    activationRehearsal.rehearseInitial(statement,signedAttestation,verifierSpki,
+                            verifierPin,provider,policy,witnessId)));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+            return;
+        }
+        if ("COMPROMISE_REPLACEMENT".equals(purpose)) {
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingTrustActivationRehearsal.Evidence>
+                    replacement = () -> activationRehearsal.rehearseCompromiseReplacement(
+                        statement,signedAttestation,verifierSpki,verifierPin,provider,policy,
+                        witnessId,predecessor,predecessorPin);
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(),replacement));
+            jdbcTemplate.update("""
+                    INSERT INTO typed_mapping_key_revocations(key_id,revoked_by,reason)
+                    VALUES (?,?,'KEY_COMPROMISE')
+                    """,predecessor,witnessId);
+            var replaced = withWebAuthentication(f.witnessToken(),replacement);
+            assertEquals("COMPROMISE_REPLACEMENT_REHEARSED_ROLLBACK_ONLY",replaced.state());
+            assertFalse(replaced.trustedKeyRegistered());
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+            assertEquals("KEY_COMPROMISE",jdbcTemplate.queryForObject(
+                    "SELECT reason FROM typed_mapping_key_revocations WHERE key_id=?",String.class,predecessor));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+            return;
+        }
         java.util.function.Supplier<org.odk.platform.service.ExplicitMappingTrustActivationRehearsal.Evidence>
                 rotation = () -> activationRehearsal.rehearseRotation(statement,signedAttestation,
                     verifierSpki,verifierPin,provider,policy,witnessId,predecessor,predecessorPin);
@@ -4580,14 +4663,17 @@ class OpenRosaRealHttpIntegrationTest {
                 "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?",Integer.class,predecessor));
         assertEquals(1,jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,predecessor));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                Integer.class,ceremony.requestId()));
         // Stale membership must fail even when the attestation remains valid.
         jdbcTemplate.update("UPDATE project_members SET is_active=FALSE WHERE project_id=? AND user_id=?",
-                TEST_PROJECT_ID,witnessId);
+                project,witnessId);
         try {
             assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(),rotation));
         } finally {
             jdbcTemplate.update("UPDATE project_members SET is_active=TRUE WHERE project_id=? AND user_id=?",
-                    TEST_PROJECT_ID,witnessId);
+                    project,witnessId);
         }
         assertEquals(0,jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
