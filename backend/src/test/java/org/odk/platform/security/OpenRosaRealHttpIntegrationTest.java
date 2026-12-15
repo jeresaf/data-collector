@@ -4502,6 +4502,16 @@ class OpenRosaRealHttpIntegrationTest {
         attestor.initSign(verifier.getPrivate());
         attestor.update(org.odk.platform.service.ExplicitMappingCustodyAttestation.canonicalBytes(statement));
         String signedAttestation = Base64.getUrlEncoder().withoutPadding().encodeToString(attestor.sign());
+        for (long invalidNow : new long[]{attested-1, attested+120}) {
+            assertFalse(org.odk.platform.service.ExplicitMappingCustodyAttestation.verify(
+                    attestationScope, statement, signedAttestation, verifierSpki, verifierPin,
+                    provider, policy, java.time.Instant.ofEpochSecond(invalidNow), attested)
+                    .verifiedAttestationSignature());
+        }
+        assertFalse(org.odk.platform.service.ExplicitMappingCustodyAttestation.verify(
+                attestationScope, statement, signedAttestation, verifierSpki, verifierPin,
+                provider, policy, java.time.Instant.ofEpochSecond(attested), attested+1)
+                .verifiedAttestationSignature());
         assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
                 statement, signedAttestation, verifierSpki, verifierPin, "wrong-provider", policy));
         assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
