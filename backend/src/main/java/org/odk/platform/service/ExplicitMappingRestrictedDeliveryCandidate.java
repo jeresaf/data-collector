@@ -51,28 +51,48 @@ final class ExplicitMappingRestrictedDeliveryCandidate {
                 throw rejected();
 
             var projected = ExplicitMappingScalarProjection.project(sourceXml, scope);
-            var ordered = new LinkedHashMap<String, String>();
+            return new ExplicitMappingRestrictedDeliveryCandidate(projected,
+                    commitment(envelope, receipt, projected));
+        } catch (Exception failure) {
+            throw rejected();
+        }
+    }
+
+    // Pure framing for cross-platform synthetic vectors. This is not a
+    // projection, signature verification, or authorization decision.
+    static String commitment(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, Map<String, String> answers) {
+        try {
+            var scope = envelope.scope().mapping();
+            var identity = scope.identity();
+            if (!identity.grantId().equals(receipt.grantId()) ||
+                    !identity.recommendationId().equals(receipt.recommendationId()) ||
+                    !nonNil(receipt.receiptId()) || !nonNil(receipt.requestId()))
+                throw rejected();
+            var snapshot = Map.copyOf(answers);
+            var expectedPaths = scope.manifest().rules().stream()
+                    .map(ExplicitMappingManifest.FieldRule::targetPath)
+                    .collect(java.util.stream.Collectors.toSet());
+            if (!snapshot.keySet().equals(expectedPaths)) throw rejected();
             var bytes = new ByteArrayOutputStream();
-            var out = new DataOutputStream(bytes);
-            frame(out, "DATA_COLLECTOR_RESTRICTED_DELIVERY_CANDIDATE_V1".getBytes(StandardCharsets.US_ASCII));
-            frame(out, ExplicitMappingConsentBoundEnvelope.canonicalBytes(envelope.scope()));
-            frame(out, Base64.getUrlDecoder().decode(envelope.signatureBase64Url()));
-            frame(out, receipt.receiptId().toString().getBytes(StandardCharsets.US_ASCII));
-            frame(out, receipt.requestId().toString().getBytes(StandardCharsets.US_ASCII));
-            out.writeInt(scope.manifest().rules().size());
-            for (var rule : scope.manifest().rules()) {
-                String value = projected.get(rule.targetPath());
-                if (value == null) throw rejected();
-                ordered.put(rule.targetPath(), value);
-                frame(out, rule.targetPath().getBytes(StandardCharsets.US_ASCII));
-                frame(out, rule.type().name().getBytes(StandardCharsets.US_ASCII));
-                frame(out, value.getBytes(StandardCharsets.UTF_8));
+            try (var out = new DataOutputStream(bytes)) {
+                frame(out, "DATA_COLLECTOR_RESTRICTED_DELIVERY_CANDIDATE_V1".getBytes(StandardCharsets.US_ASCII));
+                frame(out, ExplicitMappingConsentBoundEnvelope.canonicalBytes(envelope.scope()));
+                frame(out, Base64.getUrlDecoder().decode(envelope.signatureBase64Url()));
+                frame(out, receipt.receiptId().toString().getBytes(StandardCharsets.US_ASCII));
+                frame(out, receipt.requestId().toString().getBytes(StandardCharsets.US_ASCII));
+                out.writeInt(scope.manifest().rules().size());
+                for (var rule : scope.manifest().rules()) {
+                    String value = snapshot.get(rule.targetPath());
+                    if (value.isBlank() || value.length() > 16_384 ||
+                            !StandardCharsets.UTF_8.newEncoder().canEncode(value)) throw rejected();
+                    frame(out, rule.targetPath().getBytes(StandardCharsets.US_ASCII));
+                    frame(out, rule.type().name().getBytes(StandardCharsets.US_ASCII));
+                    frame(out, value.getBytes(StandardCharsets.UTF_8));
+                }
             }
-            if (!ordered.keySet().equals(projected.keySet())) throw rejected();
-            out.flush();
-            String commitment = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(bytes.toByteArray()));
-            return new ExplicitMappingRestrictedDeliveryCandidate(ordered, commitment);
         } catch (Exception failure) {
             throw rejected();
         }
