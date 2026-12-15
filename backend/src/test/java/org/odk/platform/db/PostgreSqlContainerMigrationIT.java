@@ -103,6 +103,24 @@ class PostgreSqlContainerMigrationIT {
     String submissionsRoot;
 
     @Test
+    void custodyAttestationMigrationInstallsIndependentEvidenceBoundary() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                """, Integer.class)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger
+                WHERE NOT tgisinternal AND tgname IN
+                ('mapping_custody_attestation_append_only','mapping_custody_attestation_no_truncate')
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                  AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY','UNIQUE')
+                """, Integer.class)).isEqualTo(3);
+    }
+
+    @Test
     void custodyPossessionMigrationInstallsReplayAndAppendOnlyBoundaries() {
         assertThat(jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
