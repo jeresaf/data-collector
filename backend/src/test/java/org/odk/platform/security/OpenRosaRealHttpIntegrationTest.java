@@ -3128,9 +3128,9 @@ class OpenRosaRealHttpIntegrationTest {
                     receiptProbeStarted.countDown();
                     try {
                         return withMobileAuthentication(authorization, () -> consumptionRollback.execute(inner -> {
-                            var receipt = v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, receiptProbeRequest);
+                            var probeReceipt = v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, receiptProbeRequest);
                             inner.setRollbackOnly();
-                            return receipt;
+                            return probeReceipt;
                         }));
                     } finally {
                         receiptProbeFinished.countDown();
