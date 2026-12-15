@@ -113,6 +113,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         // The caller authenticates before entering this helper; committed
         // evidence is rechecked under the acquired locks.
         mutationLocks.lockProject(project);
+        mutationLocks.lockAmendmentFormAndSource(project, identity.sourceSubmissionId(),
+                identity.targetFormVersionId());
         TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
         mutationLocks.lockMobileActor(scope.intendedActorId());
         List<UUID> reviewerIds = List.of(identity.originalReviewerId(), identity.finalSignerId());
@@ -131,6 +133,10 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         try {
             var scope = envelope.scope().mapping();
             var identity = scope.identity();
+            if (!Boolean.FALSE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT 1 FROM submission_versions WHERE submission_id=?)
+                    """, Boolean.class, identity.sourceSubmissionId())))
+                return blocked(proof.grantId());
             if (!recommendations.rehearseRestrictedValues(envelope, receipt, nativeInspection, expectedDeliveryCommitment))
                 return blocked(proof.grantId());
             Instant now = Instant.now();
@@ -166,11 +172,7 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
         try {
-            // Match protected intake's form -> original submission -> work
-            // order, with the U06 project parent lock acquired first.
-            mutationLocks.lockProject(project);
-            mutationLocks.lockAmendmentFormAndSource(project, identity.sourceSubmissionId(),
-                    identity.targetFormVersionId());
+            // Shared scope lock also serializes with ordinary amendment intake.
             lockRestrictedDeliveryScope(project, work, envelope);
         } catch (Exception rejected) {
             return blocked(identity.grantId());
