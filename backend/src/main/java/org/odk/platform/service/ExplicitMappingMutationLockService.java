@@ -59,6 +59,35 @@ public class ExplicitMappingMutationLockService {
         lockProject(projectId);
     }
 
+    /**
+     * Called after the project lock, before the work lock, to match
+     * protected amendment intake's form/source lock order. Recheck the
+     * exact server-owned relation after the locks have been acquired.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockAmendmentFormAndSource(UUID projectId, UUID sourceId, UUID targetVersionId) {
+        if (projectId == null || sourceId == null || targetVersionId == null)
+            throw new IllegalStateException("Amendment scope unavailable");
+        String scopeSql = """
+                SELECT f.id FROM submissions s
+                JOIN xforms f ON f.id=s.form_id
+                JOIN form_versions v ON v.form_id=f.id
+                WHERE s.id=? AND f.project_id=? AND v.id=?
+                """;
+        var forms = jdbc.query(scopeSql, (rs, row) -> rs.getObject(1, UUID.class),
+                sourceId, projectId, targetVersionId);
+        if (forms.size()!=1) throw new IllegalStateException("Amendment scope unavailable");
+        UUID form = forms.get(0);
+        var formRows = jdbc.query("SELECT id FROM xforms WHERE id=? AND project_id=? FOR UPDATE",
+                (rs, row) -> rs.getObject(1, UUID.class), form, projectId);
+        var sourceRows = jdbc.query("SELECT id FROM submissions WHERE id=? AND form_id=? FOR UPDATE",
+                (rs, row) -> rs.getObject(1, UUID.class), sourceId, form);
+        if (formRows.size()!=1 || sourceRows.size()!=1 ||
+                !forms.equals(jdbc.query(scopeSql, (rs, row) -> rs.getObject(1, UUID.class),
+                        sourceId, projectId, targetVersionId)))
+            throw new IllegalStateException("Amendment scope unavailable");
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockMobileActor(UUID actorId) {
         if (actorId == null) throw new IllegalStateException("Mobile actor unavailable");
