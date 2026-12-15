@@ -104,7 +104,9 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         }
     }
 
-    private void lockRestrictedDeliveryScope(UUID project, UUID work,
+    // Package-internal shared lock boundary for V2 consumption and use.
+    // Both callers must authenticate first and hold a write transaction.
+    void lockRestrictedDeliveryScope(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope) {
         var scope = envelope.scope().mapping();
         var identity = scope.identity();
