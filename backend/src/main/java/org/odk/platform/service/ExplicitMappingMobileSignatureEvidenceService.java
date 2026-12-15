@@ -73,6 +73,48 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     }
 
     /**
+     * Recover a previously committed V2 receipt after a lost response.
+     * Only the original authenticated mobile scope, exact signed envelope
+     * and original request ID can recover it. No new claim or answer access.
+     * A fresh transaction excludes the caller's uncommitted receipt writes.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW)
+    public java.util.Optional<ExplicitMappingConsumptionService.Receipt> recoverCommittedReceiptV2(
+            UUID project, UUID work, ExplicitMappingConsentBoundEnvelope.Envelope envelope, UUID requestId) {
+        if (envelope == null) return java.util.Optional.empty();
+        var scope = envelope.scope().mapping();
+        mobile.inspect(project, work, scope);
+        if (requestId == null || new UUID(0, 0).equals(requestId)) return java.util.Optional.empty();
+        var identity = scope.identity();
+        lockRestrictedDeliveryScope(project, work, envelope);
+        if (!Boolean.FALSE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM submission_versions WHERE submission_id=?)
+                """, Boolean.class, identity.sourceSubmissionId())))
+            return java.util.Optional.empty();
+        var rows = jdbc.query("""
+                SELECT c.receipt_id, c.grant_id, c.recommendation_id, c.request_id
+                FROM typed_mapping_consent_bound_consumptions c
+                JOIN typed_mapping_consumption_claims x
+                  ON x.request_id=c.request_id AND x.recommendation_id=c.recommendation_id
+                 AND x.grant_id=c.grant_id AND x.receipt_id=c.receipt_id AND x.protocol='V2'
+                JOIN typed_mapping_consent_bound_registry r
+                  ON r.grant_id=c.grant_id AND r.recommendation_id=c.recommendation_id
+                WHERE c.request_id=? AND r.grant_id=? AND r.recommendation_id=?
+                  AND r.project_id=? AND r.work_item_id=? AND r.intended_actor_id=?
+                """, (rs, n) -> new ExplicitMappingConsumptionService.Receipt(
+                    rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
+                    rs.getObject(3, UUID.class), rs.getObject(4, UUID.class)),
+                requestId, identity.grantId(), identity.recommendationId(),
+                project, work, scope.intendedActorId());
+        if (rows.size()!=1) return java.util.Optional.empty();
+        var receipt = rows.get(0);
+        // Self invocation deliberately shares the lock-ordered transaction.
+        var proof = inspectCommittedV2(project, work, envelope, receipt);
+        return "MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(proof.state())
+                ? java.util.Optional.of(receipt) : java.util.Optional.empty();
+    }
+
+    /**
      * Internal lock-ordered delivery rehearsal only. No answer, XML or
      * low-entropy commitment leaves this boundary. The project parent lock
      * serializes application mutations to assignments, schemas and memberships;
