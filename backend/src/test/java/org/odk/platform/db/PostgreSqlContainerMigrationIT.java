@@ -501,7 +501,8 @@ class PostgreSqlContainerMigrationIT {
                         Integer waiting = jdbcTemplate.queryForObject("""
                                 SELECT COUNT(*) FROM pg_stat_activity
                                  WHERE wait_event_type='Lock'
-                                   AND query LIKE '%UPDATE project_members%'
+                                   AND (query LIKE '%projects%'
+                                        OR query LIKE '%UPDATE project_members%')
                                 """, Integer.class);
                         blocked = waiting != null && waiting > 0;
                         if (!blocked) {
@@ -509,7 +510,7 @@ class PostgreSqlContainerMigrationIT {
                         }
                     }
                     org.junit.jupiter.api.Assertions.assertTrue(blocked,
-                            "Spring-managed membership removal should wait for publication lock");
+                            "Spring-managed membership removal should wait for publication's project/permission lock");
                     publishing.commit();
                     org.junit.jupiter.api.Assertions.assertTrue(
                             revoker.get(15, java.util.concurrent.TimeUnit.SECONDS));
