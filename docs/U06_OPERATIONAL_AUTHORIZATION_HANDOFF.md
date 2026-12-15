@@ -87,3 +87,7 @@ V2 mobile receipt rehearsal now uses the same project/work/actor/reviewer/role/k
 ## Restricted delivery commitment parity
 
 The internal candidate now shares a bounded pure framing helper with the backend synthetic test. The fixed non-ASCII Android delivery vector is asserted directly on the backend; missing/extra paths, malformed Unicode, blank and oversized values fail closed. This is digest parity, not authentication, confidentiality or a delivery endpoint. Operational custody and independent commitment distribution remain blocked. Exact-commit qualification pending.
+
+## Amendment provenance and source serialization
+
+The read-only-in-effect V2 submission rehearsal now acquires the project parent, exact form, and original submission locks before the existing READY work/actor/reviewer/role/key locks. This follows protected intake's form/source/work order and rechecks the server-owned source/target relationship after locking. The attempt query also rejects an original with a persisted submission-version archive, matching ordinary protected amendment admission. The authenticated synthetic regression checks waiting on the original row and rejects an archived original even when the receipt, source XML and wire commitment otherwise match. No submission authority, write endpoint or acceptance transition is enabled. Exact-commit qualification pending; production lock-order and operational custody gates remain mandatory.
