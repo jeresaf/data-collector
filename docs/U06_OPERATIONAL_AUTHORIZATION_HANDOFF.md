@@ -79,3 +79,7 @@ Form publish/republish/deprecate/archive/validation actions also acquire the sam
 project parent lock before updating persisted form-version state. This closes the
 separate lifecycle writer path that bypasses FormVersionService. Existing test-only
 repository fixtures remain outside the production mutation contract.
+
+## V2 receipt creation serialization
+
+V2 mobile receipt rehearsal now uses the same project/work/actor/reviewer/role/key lock order as restricted delivery, with fresh evidence checked after acquisition. A rollback-only authenticated integration probe holds the project lock and requires receipt creation to wait, then checks that the request claim does not survive rollback. The existing V1/V2 competing-consumption test remains intact. Exact-commit hosted qualification is pending; no operational permission or answer endpoint is introduced.
