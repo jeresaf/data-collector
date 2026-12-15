@@ -3187,6 +3187,31 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(consumptionReceipt.canTransfer());
         assertFalse(consumptionReceipt.canSubmit());
         assertFalse(consumptionReceipt.canIssueGrant());
+        // The committed inspector is separate from the pre-consumption path.
+        // Exact receipt, current mobile identity and current vetoes are mandatory.
+        var committedV2 = withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt));
+        assertEquals(mobileWins ? "MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY" :
+                "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", committedV2.state());
+        assertFalse(committedV2.canReadHistoricalAnswers());
+        assertFalse(committedV2.canTransfer());
+        assertFalse(committedV2.canSubmit());
+        assertFalse(committedV2.canConsume());
+        var fabricatedReceipt = new org.odk.platform.service.ExplicitMappingConsumptionService.Receipt(
+                UUID.randomUUID(), v2Envelope.scope().mapping().identity().grantId(), rec, v2Request);
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
+        if (mobileWins) {
+            jdbcTemplate.update("INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason) VALUES (?, ?, 'SECURITY')",
+                    keyId, candidate.independentSignerId());
+            try {
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+            } finally {
+                jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+            }
+        }
+
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
                 () -> consume.apply(consumptionRequest)));
         assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
@@ -3210,6 +3235,8 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
                 TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
         assertFalse(verifiedWithdrawal.canTransfer());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
         assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));

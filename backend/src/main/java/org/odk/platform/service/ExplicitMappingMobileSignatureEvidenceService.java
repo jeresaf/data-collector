@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.security.MessageDigest;
 import java.security.Signature;
@@ -39,19 +40,36 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     public Evidence inspect(UUID project, UUID work, ExplicitMappingAuthorizationEnvelope.Envelope envelope) {
         if (envelope == null) return new Evidence(null, "BLOCKED_MISSING_ENVELOPE");
         return inspectEvidence(project, work, envelope.scope(),
-                envelope.signatureBase64Url(), null);
+                envelope.signatureBase64Url(), null, null);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Evidence inspectV2(UUID project, UUID work, ExplicitMappingConsentBoundEnvelope.Envelope envelope) {
         if (envelope == null) return new Evidence(null, "BLOCKED_MISSING_ENVELOPE");
         return inspectEvidence(project, work, envelope.scope().mapping(),
-                envelope.signatureBase64Url(), envelope.scope().consent());
+                envelope.signatureBase64Url(), envelope.scope().consent(), null);
+    }
+
+    /** Fresh committed snapshot only. This is not a delivery or replay authorization. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public Evidence inspectCommittedV2(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt) {
+        if (envelope == null || receipt == null) return blocked(null);
+        var identity = envelope.scope().mapping().identity();
+        if (!identity.grantId().equals(receipt.grantId()) ||
+                !identity.recommendationId().equals(receipt.recommendationId()) ||
+                receipt.receiptId() == null || receipt.requestId() == null ||
+                new UUID(0, 0).equals(receipt.receiptId()) || new UUID(0, 0).equals(receipt.requestId()))
+            return blocked(identity.grantId());
+        return inspectEvidence(project, work, envelope.scope().mapping(),
+                envelope.signatureBase64Url(), envelope.scope().consent(), receipt);
     }
 
     private Evidence inspectEvidence(UUID project, UUID work,
             ExplicitMappingAuthorizationEnvelope.Scope scope, String signatureBase64Url,
-            ExplicitMappingConsentBoundEnvelope.ConsentBinding binding) {
+            ExplicitMappingConsentBoundEnvelope.ConsentBinding binding,
+            ExplicitMappingConsumptionService.Receipt receipt) {
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
         UUID grant = identity.grantId();
@@ -62,6 +80,19 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                 now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
                 !now.isBefore(scope.consentExpiresAt())) return blocked(grant);
         try {
+            if (receipt != null) {
+                Integer committed = jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions c
+                        JOIN typed_mapping_consumption_claims x
+                          ON x.request_id=c.request_id AND x.recommendation_id=c.recommendation_id
+                         AND x.grant_id=c.grant_id AND x.receipt_id=c.receipt_id
+                         AND x.protocol=c.claim_protocol
+                        WHERE c.grant_id=? AND c.recommendation_id=? AND c.receipt_id=?
+                          AND c.request_id=? AND x.protocol='V2'
+                        """, Integer.class, grant, identity.recommendationId(),
+                        receipt.receiptId(), receipt.requestId());
+                if (committed == null || committed != 1) return blocked(grant);
+            }
             if (!recommendations.matchesLiveFingerprints(identity) ||
                     !reviewers.recordedReviewersEligible(identity) ||
                     !recommendations.matchesRecordedProposal(scope)) return blocked(grant);
@@ -97,8 +128,10 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_verified_consent_withdrawals x WHERE x.recommendation_id=r.recommendation_id)
                       AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_consumptions x WHERE x.recommendation_id=r.recommendation_id)
-                      AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions x WHERE x.recommendation_id=r.recommendation_id)
-                    """.formatted(registry), Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
+                      %s
+                    """.formatted(registry, receipt == null ?
+                            "AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions x WHERE x.recommendation_id=r.recommendation_id)" :
+                            "AND EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions x WHERE x.recommendation_id=r.recommendation_id AND x.grant_id=r.grant_id)"), Integer.class, grant, identity.recommendationId(), identity.signingKeyId(),
                     hash(canonical), hash(signature), identity.originalReviewerId(), identity.finalSignerId(),
                     identity.recommendationEvidenceSha256(), scope.manifest().sha256(), scope.endorsementSha256(),
                     scope.consentEvidenceSha256(), scope.consentExpiresAt().getEpochSecond(),
@@ -143,6 +176,11 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                     !consent.equals(scope.consentEvidenceSha256())) return blocked(grant);
 
             if (!nativeInspection.matchesLiveNativeRules(scope)) return blocked(grant);
+            Instant after = Instant.now();
+            if (after.isBefore(identity.notBefore()) || !after.isBefore(identity.expiresAt()) ||
+                    !after.isBefore(scope.consentExpiresAt()) || !after.isBefore(key.get().validUntil()) ||
+                    (binding != null && !after.isBefore(binding.expiresAt()))) return blocked(grant);
+            if (receipt != null) return new Evidence(grant, "MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY");
             return new Evidence(grant, binding == null ? "MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY" :
                     "MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY");
         } catch (Exception failure) {
