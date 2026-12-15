@@ -69,13 +69,14 @@ public class FormVersionService {
     public FormVersion save(FormVersion formVersion) {
         if (formVersion == null || formVersion.getForm() == null)
             throw new IllegalArgumentException("Form version is required");
-        if (formVersion.getId() != null) {
+        if (formVersion.getId() != null && formVersionRepository.existsById(formVersion.getId())) {
             // Existing versions resolve their project from persisted ownership.
             mutationLocks.lockProjectForVersion(formVersion.getId());
         } else {
             if (formVersion.getForm().getProject() == null ||
                     formVersion.getForm().getProject().getId() == null)
                 throw new IllegalArgumentException("Form version project is required");
+            // Hibernate may assign UUIDs before the first INSERT.
             mutationLocks.lockProject(formVersion.getForm().getProject().getId());
         }
         return formVersionRepository.save(formVersion);

@@ -29,6 +29,7 @@ class FormVersionServiceTest {
         FormVersion version = FormVersion.builder().id(UUID.randomUUID()).version("2")
                 .form(XForm.builder().project(Project.builder().id(projectId).build()).build()).build();
         when(repository.findLatestByFormId(formId)).thenReturn(Optional.of(version));
+        when(repository.existsById(version.getId())).thenReturn(true);
         when(repository.save(version)).thenReturn(version);
         assertSame(version, service.findLatestByFormId(formId).orElseThrow());
         assertSame(version, service.save(version));

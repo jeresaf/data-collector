@@ -57,12 +57,13 @@ public class XFormService {
 
     public XForm save(XForm form) {
         if (form == null) throw new IllegalArgumentException("Form is required");
-        if (form.getId() != null) {
+        if (form.getId() != null && xFormRepository.existsById(form.getId())) {
             // Resolve the persisted parent, not a possibly stale detached association.
             mutationLocks.lockProjectForForm(form.getId());
         } else {
             if (form.getProject() == null || form.getProject().getId() == null)
                 throw new IllegalArgumentException("Form project is required");
+            // Hibernate may assign UUIDs before the first INSERT.
             mutationLocks.lockProject(form.getProject().getId());
         }
         return xFormRepository.save(form);

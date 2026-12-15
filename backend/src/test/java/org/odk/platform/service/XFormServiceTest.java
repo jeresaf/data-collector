@@ -27,6 +27,7 @@ class XFormServiceTest {
         XForm form = XForm.builder().id(formId).xmlns("demo")
                 .project(org.odk.platform.domain.Project.builder().id(projectId).build()).build();
         when(repository.findByIdAndProjectId(formId, projectId)).thenReturn(Optional.of(form));
+        when(repository.existsById(formId)).thenReturn(true);
         when(repository.save(form)).thenReturn(form);
         assertSame(form, service.findByIdAndProjectId(formId, projectId).orElseThrow());
         assertSame(form, service.save(form));
