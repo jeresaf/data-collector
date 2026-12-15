@@ -66,6 +66,41 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                 envelope.signatureBase64Url(), envelope.scope().consent(), receipt);
     }
 
+    /**
+     * Internal rehearsal only: inspect committed evidence and project exact
+     * server-owned values in the same committed database snapshot.
+     * No answer, XML or low-entropy commitment leaves this boundary.
+     * A future delivery writer must independently serialize all live vetoes.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public Evidence rehearseRestrictedV2(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt) {
+        // Self-invocation intentionally shares this method's fresh snapshot.
+        var proof = inspectCommittedV2(project, work, envelope, receipt);
+        if (!"MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(proof.state()))
+            return blocked(proof.grantId());
+        try {
+            var scope = envelope.scope().mapping();
+            var identity = scope.identity();
+            var data = recommendations.sourceData(project, work);
+            if (!identity.sourceSubmissionId().equals(data.sourceSubmissionId()) ||
+                    !identity.targetFormVersionId().equals(data.targetFormVersionId()) ||
+                    !identity.sourceInstanceId().equals(data.sourceInstanceId()) ||
+                    !nativeInspection.rehearseRestrictedValues(envelope, receipt, data.sourceXForm(),
+                            data.targetXForm(), data.sourceXml()))
+                return blocked(proof.grantId());
+            Instant now = Instant.now();
+            if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
+                    !now.isBefore(scope.consentExpiresAt()) ||
+                    !now.isBefore(envelope.scope().consent().expiresAt()))
+                return blocked(proof.grantId());
+            return new Evidence(proof.grantId(), "MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY");
+        } catch (Exception rejected) {
+            return blocked(proof.grantId());
+        }
+    }
+
     private Evidence inspectEvidence(UUID project, UUID work,
             ExplicitMappingAuthorizationEnvelope.Scope scope, String signatureBase64Url,
             ExplicitMappingConsentBoundEnvelope.ConsentBinding binding,

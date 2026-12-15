@@ -3197,10 +3197,25 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(committedV2.canTransfer());
         assertFalse(committedV2.canSubmit());
         assertFalse(committedV2.canConsume());
+        var rehearsal = withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt));
+        assertEquals(mobileWins ? "MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY" :
+                "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", rehearsal.state());
+        assertFalse(rehearsal.canReadHistoricalAnswers());
+        assertFalse(rehearsal.canTransfer());
+        assertFalse(rehearsal.canSubmit());
+        assertFalse(rehearsal.canConsume());
+        assertFalse(mapper.writeValueAsString(rehearsal).contains("NONDISCLOSABLE TEST ANSWER"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.signerToken(), () ->
+                        mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)));
+
         var fabricatedReceipt = new org.odk.platform.service.ExplicitMappingConsumptionService.Receipt(
                 UUID.randomUUID(), v2Envelope.scope().mapping().identity().grantId(), rec, v2Request);
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                 mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
         if (mobileWins) {
             jdbcTemplate.update("INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason) VALUES (?, ?, 'SECURITY')",
                     keyId, candidate.independentSignerId());
@@ -3235,6 +3250,8 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
                 TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
         assertFalse(verifiedWithdrawal.canTransfer());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                 mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
         assertFalse(withWebAuthentication(f.signerToken(), currentConsent));

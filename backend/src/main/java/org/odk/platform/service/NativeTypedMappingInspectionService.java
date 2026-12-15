@@ -179,6 +179,16 @@ public class NativeTypedMappingInspectionService {
                 "RECORDED_NATIVE_COMPATIBILITY_ENDORSEMENT_NO_GRANT", false, false);
     }
 
+    // Internal rehearsal: the candidate and its commitment never leave this method.
+    boolean rehearseRestrictedValues(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, String sourceXForm,
+            String targetXForm, String sourceXml) {
+        var candidate = ExplicitMappingRestrictedDeliveryCandidate.prepare(
+                envelope, receipt, sourceXForm, targetXForm, sourceXml, loader);
+        return !candidate.canTransfer() && !candidate.canSubmit() &&
+                candidate.answers().size() == envelope.scope().mapping().manifest().rules().size();
+    }
+
     // Internal answer-free native schema check for an already authenticated,
     // independently validated mobile evidence scope. No grant is created.
     boolean matchesLiveNativeRules(ExplicitMappingAuthorizationEnvelope.Scope scope) {
