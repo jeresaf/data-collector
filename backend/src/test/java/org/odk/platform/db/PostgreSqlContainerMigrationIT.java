@@ -103,6 +103,26 @@ class PostgreSqlContainerMigrationIT {
     String submissionsRoot;
 
     @Test
+    void custodyPossessionMigrationInstallsReplayAndAppendOnlyBoundaries() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema='public' AND table_name IN
+                ('typed_mapping_custody_challenges','typed_mapping_custody_possessions')
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger
+                WHERE NOT tgisinternal AND tgname IN
+                ('mapping_custody_challenge_append_only','mapping_custody_challenge_no_truncate',
+                 'mapping_custody_possession_append_only','mapping_custody_possession_no_truncate')
+                """, Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_possessions'
+                  AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY','UNIQUE')
+                """, Integer.class)).isEqualTo(3);
+    }
+
+    @Test
     void u08JournalRecoveryWaitsForLiveWriterBeforeRollback(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var journal = new org.odk.platform.service.SubmissionAttachmentJournal(jdbcTemplate, transactionManager);
