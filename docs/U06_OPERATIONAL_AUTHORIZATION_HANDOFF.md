@@ -1,0 +1,47 @@
+# U06 operational authorization handoff
+
+Status: **evidence foundations qualified; operational activation blocked**.
+Baseline backend 6875ce732b2a8d3fadb224cde30d0460fd4d8313;
+Android 25b67924f39e4317a8c8c6005606e895b68fb936. Their six workflows passed.
+The new offline possession preflight requires exact-commit qualification.
+
+## Owner-controlled requirements
+
+1. Name the responsible data controller, independent consent verifier, security owner
+   and custody operator. Verify lawful purpose, subject-specific consent or other
+   applicable legal authority, scope, expiry, withdrawal and retention rules.
+2. Choose the approved isolated signing provider (HSM or managed signing service)
+   with Ed25519 capability, non-exportable key, access policy and auditable operations.
+   Never place private keys, access credentials or respondent answers in GitHub or chat.
+3. Use the existing untrusted proposal, independent review and third-witness ceremony.
+   The external reviewer must independently verify the actual custody evidence bundle,
+   organizational identities and proposed public key; a hash alone is not attestation.
+4. Use ExplicitMappingCustodyPreflight to issue a fresh challenge bound to exact project,
+   enrollment request, key fingerprint, ceremony commitment and external bundle.
+   The custody operator signs the canonical challenge; the independent verifier verifies
+   the signature against the proposal's public SPKI. The challenge expires after 300s.
+   A positive proof establishes possession only, not non-exportability or legal consent.
+5. Implement a separately approved activation transaction with durable nonce consumption,
+   independent attestation validation, role and key checks, immutable audit, rotation,
+   compromise revocation, expiry, and rollback qualification. Do not insert trust keys
+   manually or treat a proposal/ceremony/proof as activation.
+
+## Integration and promotion gates
+
+- A: provider-specific custody adapter and transactional activation, fail-closed configuration,
+  actual revocation and rotation tests; no production credentials in tests.
+- B: restricted delivery with current assignment, scope, exact committed receipt, independently
+  verified consent, server-derived value commitment and serialized vetoes; no-store response,
+  bounded payload, no data in logs; synthetic end-to-end qualification before enabling.
+- C: explicit import editor admission, encrypted baseline and working revision, native
+  constraints, user-edit recovery, attachment and unsupported-type boundaries. Preserve
+  previous drafts and original historical records. Current text/integer working-copy
+  serialization is internal rehearsal, not editor admission.
+- D: exact receipt and attempt provenance, authenticated package transmission, transactional
+  acceptance, replay and interrupted-upload/recovery tests. The existing evidence method
+  does not independently establish the provenance of enumerator edits.
+- E: paired exact-SHA H2/PostgreSQL/Android qualification, security and negative tests,
+  operator runbook, physical-device tests (deferred, not waived), owner release approval.
+
+No historical answer endpoint, trusted key activation, or production submission authority is
+enabled by this change. Never relax prior gates to promote an incomplete feature.
