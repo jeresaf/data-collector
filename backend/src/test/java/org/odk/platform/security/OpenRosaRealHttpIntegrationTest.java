@@ -3155,6 +3155,11 @@ class OpenRosaRealHttpIntegrationTest {
                 "SELECT COUNT(*) FROM typed_mapping_consumption_claims WHERE request_id=?",
                 Integer.class, receiptProbeRequest));
 
+        // Rolled-back receipt claims must never be recoverable as committed.
+        assertTrue(withMobileAuthentication(authorization, () ->
+                mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                        receiptProbeRequest)).isEmpty());
+
         // Keep the first INSERT uncommitted while a competing authenticated
         // request enters the service. The READY work lock serializes them.
         var consumptionInserted = new java.util.concurrent.CountDownLatch(1);
@@ -3235,6 +3240,31 @@ class OpenRosaRealHttpIntegrationTest {
                 mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt));
         assertEquals(mobileWins ? "MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY" :
                 "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", committedV2.state());
+        // Lost response recovery returns the exact immutable receipt only
+        // for the winning V2 request; V1, unknown and nil requests are denied.
+        var recoveredV2 = withMobileAuthentication(authorization, () ->
+                mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+        if (mobileWins) {
+            assertEquals(consumptionReceipt, recoveredV2.orElseThrow());
+            assertFalse(recoveredV2.orElseThrow().canTransfer());
+            assertFalse(recoveredV2.orElseThrow().canSubmit());
+            assertFalse(recoveredV2.orElseThrow().canReadHistoricalAnswers());
+            assertEquals(recoveredV2, withMobileAuthentication(authorization, () ->
+                    mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        } else {
+            assertTrue(recoveredV2.isEmpty());
+        }
+        for (UUID wrongRequest : List.of(consumptionRequest, UUID.randomUUID(), new UUID(0, 0))) {
+            assertTrue(withMobileAuthentication(authorization, () ->
+                    mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                            wrongRequest)).isEmpty());
+        }
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.signerToken(), () ->
+                        mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consumption_claims WHERE recommendation_id=?",
+                Integer.class, rec));
         assertFalse(committedV2.canReadHistoricalAnswers());
         assertFalse(committedV2.canTransfer());
         assertFalse(committedV2.canSubmit());
@@ -3402,6 +3432,9 @@ class OpenRosaRealHttpIntegrationTest {
                 try {
                     assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
                             withMobileAuthentication(authorization, provenance).state());
+                    assertTrue(withMobileAuthentication(authorization, () ->
+                            mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                                    v2Request)).isEmpty());
                 } finally {
                     jdbcTemplate.update("DELETE FROM submission_versions WHERE id=?", archivedRevision);
                 }
@@ -3464,6 +3497,9 @@ class OpenRosaRealHttpIntegrationTest {
                         mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
                 assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                         mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+                assertTrue(withMobileAuthentication(authorization, () ->
+                        mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                                v2Request)).isEmpty());
             } finally {
                 jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
             }
