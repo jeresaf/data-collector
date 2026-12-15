@@ -100,6 +100,63 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         }
     }
 
+    /**
+     * Read-only provenance rehearsal for a reserved and content-bound U08
+     * amendment. Recompute the wire digest from actual multipart bytes; a
+     * receipt or client hash alone is insufficient. No acceptance, delivery,
+     * mutation or upload permission is established here.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public Evidence rehearseSubmissionV2(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
+            org.springframework.util.MultiValueMap<String, org.springframework.web.multipart.MultipartFile> files) {
+        var proof = rehearseRestrictedV2(project, work, envelope, receipt);
+        if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(proof.state()))
+            return blocked(proof.grantId());
+        if (attemptId == null || new UUID(0, 0).equals(attemptId)) return blocked(proof.grantId());
+        try {
+            var scope = envelope.scope().mapping();
+            var identity = scope.identity();
+            var attempts = jdbc.query("""
+                    SELECT a.instance_id, a.wire_sha256
+                    FROM protected_submission_attempts a
+                    JOIN record_work_items w ON w.id=a.work_item_id
+                    JOIN submissions src ON src.id=w.source_submission_id
+                    WHERE a.attempt_id=? AND a.work_item_id=? AND a.project_id=?
+                      AND a.actor_id=? AND a.source_submission_id=? AND a.target_form_version_id=?
+                      AND w.project_id=a.project_id AND w.assigned_app_user_id=a.actor_id
+                      AND w.source_submission_id=a.source_submission_id
+                      AND w.target_form_version_id=a.target_form_version_id
+                      AND a.form_id=src.form_id AND w.state='READY' AND w.work_type='AMENDMENT'
+                      AND a.wire_sha256 IS NOT NULL AND a.accepted_submission_id IS NULL
+                    """, (rs,n) -> new Attempt(rs.getString(1), rs.getString(2)),
+                    attemptId, work, project, scope.intendedActorId(), identity.sourceSubmissionId(),
+                    identity.targetFormVersionId());
+            if (attempts.size()!=1) return blocked(proof.grantId());
+            var attempt = attempts.get(0);
+            if (identity.sourceInstanceId().equals(attempt.instanceId()) ||
+                    !attempt.wireHash().matches("[0-9a-f]{64}")) return blocked(proof.grantId());
+            var binding = new ProtectedSubmissionCommitment.Binding(project, scope.intendedActorId(),
+                    work, identity.sourceSubmissionId(), identity.targetFormVersionId(), attemptId,
+                    attempt.instanceId(), RecordWorkService.WorkType.AMENDMENT);
+            String wire = ProtectedSubmissionCommitment.fromMultipart(binding, files);
+            if (!MessageDigest.isEqual(wire.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                    attempt.wireHash().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
+                return blocked(proof.grantId());
+            Instant now = Instant.now();
+            if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
+                    !now.isBefore(scope.consentExpiresAt()) ||
+                    !now.isBefore(envelope.scope().consent().expiresAt()))
+                return blocked(proof.grantId());
+            return new Evidence(proof.grantId(), "MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY");
+        } catch (Exception rejected) {
+            return blocked(proof.grantId());
+        }
+    }
+
+    private record Attempt(String instanceId, String wireHash) { }
+
     private Evidence inspectEvidence(UUID project, UUID work,
             ExplicitMappingAuthorizationEnvelope.Scope scope, String signatureBase64Url,
             ExplicitMappingConsentBoundEnvelope.ConsentBinding binding,

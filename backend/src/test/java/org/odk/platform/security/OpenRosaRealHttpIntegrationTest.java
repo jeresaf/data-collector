@@ -3217,6 +3217,59 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                 mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
         if (mobileWins) {
+            var signedIdentity = v2Envelope.scope().mapping().identity();
+            UUID attemptId = UUID.randomUUID();
+            String newInstance = "uuid:" + UUID.randomUUID();
+            UUID formId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                    UUID.class, signedIdentity.sourceSubmissionId());
+            var wireBinding = new org.odk.platform.service.ProtectedSubmissionCommitment.Binding(
+                    TEST_PROJECT_ID, v2Envelope.scope().mapping().intendedActorId(), work,
+                    signedIdentity.sourceSubmissionId(), signedIdentity.targetFormVersionId(),
+                    attemptId, newInstance, org.odk.platform.service.RecordWorkService.WorkType.AMENDMENT);
+            var parts = new org.springframework.util.LinkedMultiValueMap<String, org.springframework.web.multipart.MultipartFile>();
+            parts.add("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                    "xml_submission_file", "submission.xml", "text/xml",
+                    "<data>synthetic candidate</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            String wire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                    provenance = () -> mobileSignature.rehearseSubmissionV2(
+                            TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, parts);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, provenance).state());
+            jdbcTemplate.update("""
+                    INSERT INTO protected_submission_attempts
+                    (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                     source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
+                    v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
+                    signedIdentity.targetFormVersionId(), formId, newInstance, wire);
+            try {
+                var verified = withMobileAuthentication(authorization, provenance);
+                assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY", verified.state());
+                assertFalse(verified.canSubmit());
+                assertFalse(verified.canTransfer());
+                assertFalse(verified.canReadHistoricalAnswers());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                fabricatedReceipt, attemptId, parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                consumptionReceipt, UUID.randomUUID(), parts)).state());
+                parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file", "submission.xml", "text/xml",
+                        "<data>changed</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, provenance).state());
+                assertEquals(0, jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM protected_submission_attempts
+                        WHERE attempt_id=? AND accepted_submission_id IS NOT NULL
+                        """, Integer.class, attemptId));
+            } finally {
+                jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+            }
+        }
+        if (mobileWins) {
             jdbcTemplate.update("INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason) VALUES (?, ?, 'SECURITY')",
                     keyId, candidate.independentSignerId());
             try {
