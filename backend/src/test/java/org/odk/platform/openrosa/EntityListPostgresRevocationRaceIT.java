@@ -145,7 +145,8 @@ class EntityListPostgresRevocationRaceIT {
             // transaction so row locks remain held until explicit commit.
             // The transaction-scoped audit mock avoids external side effects.
             var jdbc = new JdbcTemplate(new SingleConnectionDataSource(c, true));
-            var service = new ProjectMemberService(jdbc, mock(AuditService.class));
+            var service = new ProjectMemberService(jdbc, mock(AuditService.class),
+                    new org.odk.platform.service.ExplicitMappingMutationLockService(jdbc));
             service.removeMember(PROJECT, MEMBER);
         }
     }
