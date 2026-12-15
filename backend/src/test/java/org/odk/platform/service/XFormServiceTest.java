@@ -31,7 +31,7 @@ class XFormServiceTest {
         when(repository.save(form)).thenReturn(form);
         assertSame(form, service.findByIdAndProjectId(formId, projectId).orElseThrow());
         assertSame(form, service.save(form));
-        verify(mutationLocks).lockProjectForForm(formId);
+        verify(mutationLocks, org.mockito.Mockito.times(2)).lockProjectForForm(formId);
         service.deleteById(formId);
         verify(mutationLocks).lockProjectForForm(formId);
         verify(repository).deleteById(formId);
