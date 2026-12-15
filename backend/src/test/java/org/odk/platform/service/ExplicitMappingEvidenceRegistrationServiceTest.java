@@ -53,6 +53,9 @@ class ExplicitMappingEvidenceRegistrationServiceTest {
                 manifest, hash("e"), hash("f"), now.plusSeconds(600));
         when(jdbc.query(contains("FOR UPDATE"), org.mockito.ArgumentMatchers.<RowMapper<UUID>>any(),
                 eq(work), eq(project))).thenReturn(List.of(work));
+        when(jdbc.query(contains("FROM typed_mapping_trust_keys"),
+                org.mockito.ArgumentMatchers.<RowMapper<String>>any(), eq(project), eq("synthetic")))
+                .thenReturn(List.of("synthetic"));
         when(jdbc.queryForObject(contains("COUNT(*) FROM typed_mapping_explicit_grant_registry"),
                 eq(Integer.class), eq(recommendation))).thenReturn(0);
         when(contexts.inspect(project, work, recommendation, "auth", scope)).thenReturn(candidate);
@@ -117,6 +120,15 @@ class ExplicitMappingEvidenceRegistrationServiceTest {
                 .thenReturn(Optional.of(key), Optional.empty());
         assertThrows(IllegalStateException.class, () -> register(this::sign));
         noInsert();
+    }
+
+    @Test void keyLockUnavailableAfterCustodyDoesNotInsert() {
+        when(jdbc.query(contains("FROM typed_mapping_trust_keys"),
+                org.mockito.ArgumentMatchers.<RowMapper<String>>any(), eq(project), eq("synthetic")))
+                .thenReturn(List.of());
+        assertThrows(IllegalStateException.class, () -> register(this::sign));
+        noInsert();
+        verify(keys, times(1)).resolve(eq(project), eq("synthetic"), any(Instant.class));
     }
 
     @Test void withdrawnOrDeniedContextAfterSigningDoesNotInsert() {

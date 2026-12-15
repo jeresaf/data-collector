@@ -48,6 +48,16 @@ public class ExplicitMappingTrustKeyResolver {
         return rows.size() == 1 ? rows.get(0) : Optional.empty();
     }
 
+    /** Work lock first, then key lock. V20 revocation uses the same key row.
+     * Call only within the enclosing read-write transaction; resolve again after waiting. */
+    static void lockForEvidenceWrite(JdbcTemplate jdbc, UUID project, String keyId) {
+        var locks = jdbc.query("""
+                SELECT key_id FROM typed_mapping_trust_keys
+                WHERE project_id=? AND key_id=? FOR UPDATE
+                """, (rs,n) -> rs.getString(1), project, keyId);
+        if (locks.size()!=1) throw new IllegalStateException("Current key unavailable");
+    }
+
     static Optional<ExplicitMappingEvidenceSigner.KeyScope> decode(
             UUID projectId, String keyId, byte[] spki, Instant from, Instant until, Instant now) {
         if (spki == null || spki.length != 44 ||

@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import java.sql.Timestamp;
 
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -32,7 +34,7 @@ public class ExplicitMappingConsumptionService {
         public boolean canIssueGrant() { return false; }
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public Receipt recordEvidenceConsumption(UUID project, UUID work, UUID recommendation,
             String authorization, ExplicitMappingConsentEvidenceService.Scope requested,
             ExplicitMappingAuthorizationEnvelope.Envelope envelope, UUID requestId) throws Exception {
@@ -56,8 +58,9 @@ public class ExplicitMappingConsumptionService {
         if (previous == null || previous != 0)
             throw new IllegalStateException("Consumption already recorded");
 
-        // Registry inspection is an independent evidence snapshot, not a
-        // permission decision. The work lock does not serialize all key changes.
+        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
+        // Evidence only. Work and key locks serialize known veto writers,
+        // but not every administrative mutation.
         var evidence = registry.inspect(project, work, recommendation, authorization, requested, envelope);
         if (!"VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT".equals(evidence.state()) ||
                 !consent.hasCurrentEvidence(project, work, recommendation, authorization, requested))
@@ -75,6 +78,9 @@ public class ExplicitMappingConsumptionService {
         // concurrent revocations. The unique constraints are the replay barrier.
         ExplicitMappingConsumptionClaim.reserve(jdbc, requestId, recommendation, grant, receipt,
                 ExplicitMappingConsumptionClaim.Protocol.V1);
+        now = Instant.now();
+        if (!now.isBefore(identity.expiresAt()) || !now.isBefore(current.consentExpiresAt()))
+            throw new IllegalStateException("Evidence expired during reservation");
         int inserted = jdbc.update("""
                 INSERT INTO typed_mapping_explicit_consumptions
                 (grant_id, recommendation_id, project_id, work_item_id, intended_actor_id,
@@ -90,8 +96,9 @@ public class ExplicitMappingConsumptionService {
                   AND c.work_item_id=? AND c.intended_actor_id=?
                   AND r.canonical_envelope_sha256=? AND r.signature_sha256=?
                   AND c.manifest_sha256=? AND c.attestation_sha256=?
-                  AND c.expires_epoch_second>? AND k.project_id=c.project_id
-                  AND k.valid_from<=CURRENT_TIMESTAMP AND k.valid_until>CURRENT_TIMESTAMP
+                  AND c.verified_epoch_second<=? AND c.expires_epoch_second>? AND k.project_id=c.project_id
+                  AND r.signing_key_id=? AND k.algorithm='Ed25519'
+                  AND k.valid_from<=? AND k.valid_until>?
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_key_revocations v WHERE v.key_id=k.key_id)
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_explicit_grant_revocations v WHERE v.grant_id=r.grant_id)
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_final_denials v WHERE v.recommendation_id=c.recommendation_id)
@@ -100,8 +107,12 @@ public class ExplicitMappingConsumptionService {
                   AND NOT EXISTS (SELECT 1 FROM typed_mapping_consent_bound_consumptions v WHERE v.recommendation_id=c.recommendation_id OR v.request_id=?)
                 """, requestId, receipt, grant, recommendation, project, work, current.intendedActorId(),
                 canonical, signature, current.manifest().sha256(), current.consentEvidenceSha256(),
-                now.getEpochSecond(), requestId);
+                now.getEpochSecond(), now.getEpochSecond(), identity.signingKeyId(),
+                Timestamp.from(now), Timestamp.from(now), requestId);
         if (inserted != 1) throw new IllegalStateException("Evidence consumption blocked");
+        Instant after = Instant.now();
+        if (!after.isBefore(identity.expiresAt()) || !after.isBefore(current.consentExpiresAt()))
+            throw new IllegalStateException("Evidence expired during consumption");
         return new Receipt(receipt, grant, recommendation, requestId);
     }
 

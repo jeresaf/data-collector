@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -26,7 +27,7 @@ public class ExplicitMappingEvidenceRegistrationService {
     private final ExplicitMappingAuthorizationContextService contexts;
     private final ExplicitMappingTrustKeyResolver keys;
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ExplicitMappingAuthorizationEnvelope.Envelope register(
             UUID project, UUID work, UUID recommendation, String authorization,
             ExplicitMappingConsentEvidenceService.Scope scope, String keyId,
@@ -48,6 +49,9 @@ public class ExplicitMappingEvidenceRegistrationService {
         var envelope = ExplicitMappingEvidenceSigner.signEvidence(candidate, key, now, lifetime, custody);
         // Re-read current context and key after signing. This is evidence only:
         // it cannot establish atomic operational authorization against all races.
+        // Do not hold the key lock during external custody; serialize the final
+        // registration with revocation and re-read the key after acquiring it.
+        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, keyId);
         Instant after = Instant.now();
         var current = contexts.inspect(project, work, recommendation, authorization, scope);
         var currentKey = keys.resolve(project, keyId, after).orElseThrow(
@@ -68,6 +72,8 @@ public class ExplicitMappingEvidenceRegistrationService {
                 hash(ExplicitMappingAuthorizationEnvelope.canonicalBytes(envelope.scope())),
                 hash(Base64.getUrlDecoder().decode(envelope.signatureBase64Url())));
         if (inserted != 1) throw new IllegalStateException("Evidence registration failed");
+        if (!Instant.now().isBefore(envelope.scope().identity().expiresAt()))
+            throw new IllegalStateException("Evidence expired during registration");
         return envelope;
     }
 

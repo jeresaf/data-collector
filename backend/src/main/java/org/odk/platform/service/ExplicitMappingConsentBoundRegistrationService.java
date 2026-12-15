@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -23,7 +24,7 @@ public class ExplicitMappingConsentBoundRegistrationService {
     private final ExplicitMappingAuthorizationContextService contexts;
     private final ExplicitMappingTrustKeyResolver keys;
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
     public ExplicitMappingConsentBoundEnvelope.Envelope register(
             UUID project, UUID work, UUID recommendation, String authorization,
             ExplicitMappingConsentEvidenceService.Scope requested, String keyId,
@@ -46,6 +47,9 @@ public class ExplicitMappingConsentBoundRegistrationService {
         if (raw == null || raw.length != 64) throw new GeneralSecurityException("Invalid custody signature");
         var envelope = new ExplicitMappingConsentBoundEnvelope.Envelope(scope,
                 Base64.getUrlEncoder().withoutPadding().encodeToString(raw));
+        // Do not hold the key lock during external custody; serialize the final
+        // registration with revocation and re-read the key after acquiring it.
+        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, keyId);
         Instant after = Instant.now();
         var current = contexts.inspect(project, work, recommendation, authorization, requested);
         var currentBinding = binding(current, after);
@@ -66,6 +70,9 @@ public class ExplicitMappingConsentBoundRegistrationService {
                 candidate.intendedActorId(), keyId, binding.verificationEvidenceSha256(),
                 hash(canonical), hash(raw));
         if (inserted != 1) throw new IllegalStateException("V2 registration failed");
+        if (!Instant.now().isBefore(scope.mapping().identity().expiresAt()) ||
+                !Instant.now().isBefore(binding.expiresAt()))
+            throw new IllegalStateException("Evidence expired during registration");
         return envelope;
     }
 

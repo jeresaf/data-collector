@@ -34,11 +34,7 @@ public class ExplicitMappingConsentBoundConsumptionService {
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
         TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
-        var keyLocks = jdbc.query("""
-                SELECT key_id FROM typed_mapping_trust_keys
-                WHERE project_id=? AND key_id=? FOR UPDATE
-                """, (rs,n) -> rs.getString(1), project, identity.signingKeyId());
-        if (keyLocks.size()!=1) throw new IllegalStateException("Current key unavailable");
+        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
         var proof = verifier.inspectV2(project, work, envelope);
         if (!"MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY".equals(proof.state()))
             throw new IllegalStateException("Current V2 evidence unavailable");
