@@ -24,6 +24,7 @@ public class FormPublishHistoryService {
 
     private final FormPublishHistoryRepository publishHistoryRepository;
     private final FormVersionRepository formVersionRepository;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     public Page<FormPublishHistory> getPublishHistoryByFormVersion(FormVersion formVersion, Pageable pageable) {
         return publishHistoryRepository.findByFormVersionOrderByPerformedAtDesc(formVersion, pageable);
@@ -51,6 +52,9 @@ public class FormPublishHistoryService {
 
     @Transactional
     public FormPublishHistory recordPublishAction(FormVersion formVersion, String action, User performedBy, FormVersion previousVersion, String notes) {
+        if (formVersion == null || formVersion.getId() == null)
+            throw new IllegalArgumentException("Persisted form version is required");
+        mutationLocks.lockProjectForVersion(formVersion.getId());
         FormPublishHistory history = FormPublishHistory.builder()
                 .formVersion(formVersion)
                 .action(action)

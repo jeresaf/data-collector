@@ -8,6 +8,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.odk.platform.domain.FormVersion;
 import org.odk.platform.domain.Project;
 import org.odk.platform.domain.XForm;
+import java.util.Optional;
 import org.odk.platform.repository.FormVersionRepository;
 
 import java.util.UUID;
@@ -20,6 +21,20 @@ class FormVersionServiceTest {
     @Mock FormVersionRepository repository;
     @Mock ExplicitMappingMutationLockService mutationLocks;
     @InjectMocks FormVersionService service;
+
+    @Test
+    void delegatesLatestLookupAndPersistence() {
+        UUID formId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        FormVersion version = FormVersion.builder().id(UUID.randomUUID()).version("2")
+                .form(XForm.builder().project(Project.builder().id(projectId).build()).build()).build();
+        when(repository.findLatestByFormId(formId)).thenReturn(Optional.of(version));
+        when(repository.save(version)).thenReturn(version);
+        assertSame(version, service.findLatestByFormId(formId).orElseThrow());
+        assertSame(version, service.save(version));
+        verify(mutationLocks).lockProject(projectId);
+        assertFalse(service.existsById(UUID.randomUUID()));
+    }
 
     @Test
     void saveSerializesSchemaMutationOnProjectParent() {

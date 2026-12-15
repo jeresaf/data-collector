@@ -74,3 +74,8 @@ administrators or direct SQL writers are coordinated. Production must deny
 uncontrolled write access to these tables and retain a separately reviewed
 activation/attestation process. No historical-answer endpoint or editor permission
 is enabled by this batch.
+
+Form publish/republish/deprecate/archive/validation actions also acquire the same
+project parent lock before updating persisted form-version state. This closes the
+separate lifecycle writer path that bypasses FormVersionService. Existing test-only
+repository fixtures remain outside the production mutation contract.
