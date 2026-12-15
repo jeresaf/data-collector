@@ -55,7 +55,11 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     public Evidence inspectCommittedV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt) {
-        if (envelope == null || receipt == null) return blocked(null);
+        if (envelope == null) return blocked(null);
+        // Authenticate before comparing receipt identifiers so a web caller
+        // cannot distinguish a mismatched receipt from a valid mobile scope.
+        mobile.inspect(project, work, envelope.scope().mapping());
+        if (receipt == null) return blocked(null);
         var identity = envelope.scope().mapping().identity();
         if (!identity.grantId().equals(receipt.grantId()) ||
                 !identity.recommendationId().equals(receipt.recommendationId()) ||
