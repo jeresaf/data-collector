@@ -4480,6 +4480,58 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
                 Integer.class, f.keyId()));
+        // Independent verifier key and policy come from a synthetic trust
+        // configuration, not from the enrollment proposal or signed statement.
+        var verifier = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] verifierSpki = verifier.getPublic().getEncoded();
+        String verifierPin = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(verifierSpki));
+        String challengeHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(org.odk.platform.service.ExplicitMappingCustodyPreflight
+                        .canonicalBytes(challenge)));
+        String possessionHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(Base64.getUrlDecoder().decode(signature)));
+        var attestationScope = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Scope(
+                ceremony, challenge.nonce(), challengeHash, possessionHash);
+        long attested = java.time.Instant.now().getEpochSecond();
+        String provider = "synthetic-hsm";
+        String policy = "a".repeat(64);
+        var statement = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Statement(
+                attestationScope, provider, policy, "b".repeat(64), verifierPin, attested, attested+120);
+        var attestor = java.security.Signature.getInstance("Ed25519");
+        attestor.initSign(verifier.getPrivate());
+        attestor.update(org.odk.platform.service.ExplicitMappingCustodyAttestation.canonicalBytes(statement));
+        String signedAttestation = Base64.getUrlEncoder().withoutPadding().encodeToString(attestor.sign());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, "wrong-provider", policy));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, "c".repeat(64)));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, key.getPublic().getEncoded(), f.keyHash(), provider, policy));
+        var mismatched = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Statement(
+                attestationScope, provider, policy, "d".repeat(64), verifierPin, attested, attested+120);
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                mismatched, signedAttestation, verifierSpki, verifierPin, provider, policy));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation + "=", verifierSpki, verifierPin, provider, policy));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_attestations WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        var attestation = custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, policy);
+        assertTrue(attestation.verifiedAttestationSignature());
+        assertFalse(attestation.trustedKeyRegistered());
+        assertFalse(attestation.canIssueGrant());
+        assertFalse(attestation.canTransfer());
+        assertFalse(attestation.canSubmit());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, policy));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_attestations WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
+                Integer.class, f.keyId()));
     }
 
     @Test
