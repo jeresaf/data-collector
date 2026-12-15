@@ -87,4 +87,44 @@ class ExplicitMappingNativeValueProbeTest {
                 () -> ExplicitMappingRestrictedDeliveryCandidate.prepare(
                         envelope, receipt, source, target, xml + " ", loader));
     }
+
+    @Test void amendmentPackageAcceptsUnboundMetadataAndRejectsAlteredContent() throws Exception {
+        String source = form("data", "former", "1");
+        String baseTarget = form("data", "renamed", "2")
+                .replace("<renamed/>", "<renamed/><defaulted>target default</defaulted>"
+                        + "<meta><instanceID/><deprecatedID/></meta>");
+        String oldId = "uuid:" + UUID.randomUUID();
+        String newId = "uuid:" + UUID.randomUUID();
+        String sourceXml = "<data><former>original</former></data>";
+        Instant now = Instant.ofEpochSecond(1790000000);
+        for (String target : List.of(baseTarget, baseTarget.replace("</model>",
+                "<bind nodeset=\"/data/meta/instanceID\" type=\"string\"/>"
+                + "<bind nodeset=\"/data/meta/deprecatedID\" type=\"string\"/></model>"))) {
+            var manifest = new ExplicitMappingManifest(UUID.randomUUID(), UUID.randomUUID(),
+                    UUID.randomUUID(), hash(source), hash(target),
+                    List.of(new ExplicitMappingManifest.FieldRule("/data/former", "/data/renamed",
+                            ExplicitMappingManifest.ScalarType.TEXT)));
+            var grant = new SignedMappingGrantVerifier.Grant(UUID.randomUUID(), UUID.randomUUID(),
+                    manifest.workId(), UUID.randomUUID(), manifest.sourceSubmissionId(),
+                    manifest.targetFormVersionId(), UUID.randomUUID(), UUID.randomUUID(),
+                    oldId, hash(sourceXml), hash(source), hash(target), "c".repeat(64),
+                    "synthetic-key", now, now, now.plusSeconds(60),
+                    List.of(new SignedMappingGrantVerifier.FieldRule("/data/renamed",
+                            SignedMappingGrantVerifier.NativeType.TEXT)));
+            var scope = new ExplicitMappingAuthorizationEnvelope.Scope(grant, manifest, UUID.randomUUID(),
+                    "d".repeat(64), "e".repeat(64), now.plusSeconds(120));
+            String xml = "<data id=\"fixture\" version=\"2\"><renamed>edited &amp; retained</renamed>"
+                    + "<defaulted>target default</defaulted><meta><instanceID>" + newId
+                    + "</instanceID><deprecatedID>" + oldId + "</deprecatedID></meta></data>";
+            assertTrue(ExplicitMappingAmendmentPackageProbe.accepts(target, xml, scope, newId));
+            assertFalse(ExplicitMappingAmendmentPackageProbe.accepts(target,
+                    xml.replace(oldId, newId), scope, newId));
+            assertFalse(ExplicitMappingAmendmentPackageProbe.accepts(target,
+                    xml.replace("target default", "changed"), scope, newId));
+            assertFalse(ExplicitMappingAmendmentPackageProbe.accepts(target,
+                    xml.replace("</renamed>", "</renamed><renamed>duplicate</renamed>"), scope, newId));
+            assertFalse(ExplicitMappingAmendmentPackageProbe.accepts(target,
+                    xml.replace("version=\"2\"", "version=\"1\""), scope, newId));
+        }
+    }
 }

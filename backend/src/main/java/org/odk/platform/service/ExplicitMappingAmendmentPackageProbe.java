@@ -63,6 +63,7 @@ final class ExplicitMappingAmendmentPackageProbe {
             require(nativeRoot.getChildMultiplicity("meta") == 1);
             var meta = Objects.requireNonNull(nativeRoot.getChild("meta", 0));
             require(meta.getChildMultiplicity("instanceID") == 1);
+            var reserved = Objects.requireNonNull(meta.getChild("instanceID", 0));
             var original = meta.getChild("deprecatedID", 0);
             if (original == null) {
                 original = new TreeElement("deprecatedID", 0);
@@ -70,8 +71,9 @@ final class ExplicitMappingAmendmentPackageProbe {
                 meta.addChild(original);
             }
             require(meta.getNumChildren() == 2 &&
-                    meta.getChildMultiplicity("deprecatedID") == 1 && original.isLeaf() &&
-                    original.getDataType() == Constants.DATATYPE_TEXT);
+                    meta.getChildMultiplicity("deprecatedID") == 1);
+            normalizeMetadataLeaf(reserved);
+            normalizeMetadataLeaf(original);
             form.setInstanceId(instanceId);
             original.setAnswer(new StringData(id.sourceInstanceId()));
 
@@ -101,6 +103,16 @@ final class ExplicitMappingAmendmentPackageProbe {
         } catch (Exception rejected) {
             return false;
         }
+    }
+
+    // JavaRosa 4.3.2 leaves an unbound instance leaf as DATATYPE_NULL.
+    // Normalize only protocol-owned, scalar, unbound metadata; never coerce
+    // a mapped question or overwrite a conflicting declared native type.
+    private static void normalizeMetadataLeaf(TreeElement leaf) {
+        require(leaf.isLeaf() && leaf.getNumChildren() == 0 &&
+                (leaf.getDataType() == Constants.DATATYPE_NULL ||
+                 leaf.getDataType() == Constants.DATATYPE_TEXT));
+        leaf.setDataType(Constants.DATATYPE_TEXT);
     }
 
     private static Element parse(String xml) throws Exception {
