@@ -35,5 +35,19 @@ class XFormServiceTest {
         service.deleteById(formId);
         verify(mutationLocks).lockProjectForForm(formId);
         verify(repository).deleteById(formId);
+    } 
+    @Test
+    void saveNewFormWithPreassignedIdLocksProjectBeforeInsert() {
+        UUID projectId = UUID.randomUUID();
+        UUID formId = UUID.randomUUID();
+        XForm form = XForm.builder().id(formId).xmlns("new-form")
+                .project(org.odk.platform.domain.Project.builder().id(projectId).build()).build();
+        when(repository.existsById(formId)).thenReturn(false);
+        when(repository.save(form)).thenReturn(form);
+
+        assertSame(form, service.save(form));
+
+        verify(mutationLocks).lockProject(projectId);
     }
+
 }

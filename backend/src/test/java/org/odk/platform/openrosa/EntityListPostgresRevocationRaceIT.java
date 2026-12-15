@@ -168,8 +168,8 @@ class EntityListPostgresRevocationRaceIT {
                         fixture.gate, new JdbcEntityListSnapshotAuditWriter());
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            // Establish that permission SELECT ... FOR UPDATE is waiting on the
-            // uncommitted row lock, not observing a stale pre-revocation grant.
+            // Establish that the permission check is waiting on the shared project-parent
+            // lock, not observing a stale pre-revocation grant.
             try (Connection observer = fixture.data.getConnection();
                  var watch = observer.prepareStatement(
                          "SELECT COUNT(*) FROM pg_stat_activity "

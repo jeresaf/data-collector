@@ -40,9 +40,10 @@ class FormVersionServiceTest {
     @Test
     void saveSerializesSchemaMutationOnProjectParent() {
         UUID projectId = UUID.randomUUID();
-        FormVersion version = FormVersion.builder()
+        FormVersion version = FormVersion.builder().id(UUID.randomUUID())
                 .form(XForm.builder().project(Project.builder().id(projectId).build()).build())
                 .build();
+        when(repository.existsById(version.getId())).thenReturn(false);
         when(repository.save(version)).thenReturn(version);
 
         assertSame(version, service.save(version));
