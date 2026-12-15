@@ -3113,6 +3113,48 @@ class OpenRosaRealHttpIntegrationTest {
             jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
         }
 
+        // V2 receipt creation must wait for the same project mutation lock
+        // used by restricted delivery, not just the READY work/key locks.
+        // Roll back the probe so the original cross-protocol race remains intact.
+        var receiptProbeStarted = new java.util.concurrent.CountDownLatch(1);
+        var receiptProbeFinished = new java.util.concurrent.CountDownLatch(1);
+        var receiptProbePool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        UUID receiptProbeRequest = UUID.randomUUID();
+        try {
+            var probe = consumptionRollback.execute(tx -> {
+                assertEquals(TEST_PROJECT_ID, jdbcTemplate.queryForObject(
+                        "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, TEST_PROJECT_ID));
+                var pending = receiptProbePool.submit(() -> {
+                    receiptProbeStarted.countDown();
+                    try {
+                        return withMobileAuthentication(authorization, () -> consumptionRollback.execute(inner -> {
+                            var receipt = v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, receiptProbeRequest);
+                            inner.setRollbackOnly();
+                            return receipt;
+                        }));
+                    } finally {
+                        receiptProbeFinished.countDown();
+                    }
+                });
+                try {
+                    assertTrue(receiptProbeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                    assertFalse(receiptProbeFinished.await(250, java.util.concurrent.TimeUnit.MILLISECONDS),
+                            "V2 receipt creation must wait for the project mutation lock");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                return pending;
+            });
+            assertEquals(receiptProbeRequest, probe.get(30, java.util.concurrent.TimeUnit.SECONDS).requestId());
+        } finally {
+            receiptProbePool.shutdownNow();
+            assertTrue(receiptProbePool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consumption_claims WHERE request_id=?",
+                Integer.class, receiptProbeRequest));
+
         // Keep the first INSERT uncommitted while a competing authenticated
         // request enters the service. The READY work lock serializes them.
         var consumptionInserted = new java.util.concurrent.CountDownLatch(1);
