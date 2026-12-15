@@ -166,6 +166,11 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
         try {
+            // Match protected intake's form -> original submission -> work
+            // order, with the U06 project parent lock acquired first.
+            mutationLocks.lockProject(project);
+            mutationLocks.lockAmendmentFormAndSource(project, identity.sourceSubmissionId(),
+                    identity.targetFormVersionId());
             lockRestrictedDeliveryScope(project, work, envelope);
         } catch (Exception rejected) {
             return blocked(identity.grantId());
@@ -187,6 +192,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
                       AND w.target_form_version_id=a.target_form_version_id
                       AND a.form_id=src.form_id AND w.state='READY' AND w.work_type='AMENDMENT'
                       AND a.wire_sha256 IS NOT NULL AND a.accepted_submission_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM submission_versions sv
+                          WHERE sv.submission_id=src.id)
                     """, (rs,n) -> new Attempt(rs.getString(1), rs.getString(2)),
                     attemptId, work, project, scope.intendedActorId(), identity.sourceSubmissionId(),
                     identity.targetFormVersionId());
