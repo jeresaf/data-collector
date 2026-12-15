@@ -3259,25 +3259,36 @@ class OpenRosaRealHttpIntegrationTest {
             assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
                     withMobileAuthentication(authorization, provenance).state());
             var goodXmlPart = parts.getFirst("xml_submission_file");
-            parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
-                    "xml_submission_file", "submission.xml", "text/xml",
-                    m3Xml("2", newInstance, "uuid:" + UUID.randomUUID(), "synthetic edited answer")
-                        .replace("synthetic note", "").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-            String wrongIdentityWire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
-            jdbcTemplate.update("""
-                    INSERT INTO protected_submission_attempts
-                    (work_item_id, attempt_id, client_request_id, project_id, actor_id,
-                     source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
-                    """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
-                    v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
-                    signedIdentity.targetFormVersionId(), formId, newInstance, wrongIdentityWire);
-            try {
-                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
-                        withMobileAuthentication(authorization, provenance).state());
-            } finally {
-                jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
-                parts.set("xml_submission_file", goodXmlPart);
+            String goodXml = new String(goodXmlPart.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            // Each negative case has its own matching persisted wire commitment.
+            // Reject the content itself, not just a mismatch with the wire hash.
+            for (String invalidXml : List.of(
+                    goodXml.replace(signedIdentity.sourceInstanceId(), "uuid:" + UUID.randomUUID()),
+                    goodXml.replace(newInstance, "uuid:" + UUID.randomUUID()),
+                    goodXml.replace("version=\"2\"", "version=\"1\""),
+                    goodXml.replace("</data>", "<unexpected>synthetic</unexpected></data>"),
+                    goodXml.replace("</name>", "</name><name>duplicate</name>"),
+                    goodXml.replace("<followUpNote></followUpNote>", "<followUpNote>unexpected edit</followUpNote>"))) {
+                assertNotEquals(goodXml, invalidXml);
+                parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file", "submission.xml", "text/xml",
+                        invalidXml.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                String invalidWire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+                jdbcTemplate.update("""
+                        INSERT INTO protected_submission_attempts
+                        (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                         source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                        VALUES (?,?,?,?,?,?,?,?,?,?)
+                        """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
+                        v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
+                        signedIdentity.targetFormVersionId(), formId, newInstance, invalidWire);
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization, provenance).state());
+                } finally {
+                    jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+                    parts.set("xml_submission_file", goodXmlPart);
+                }
             }
             jdbcTemplate.update("""
                     INSERT INTO protected_submission_attempts

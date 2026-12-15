@@ -13,7 +13,6 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -58,7 +57,7 @@ final class ExplicitMappingAmendmentPackageProbe {
                     id.sourceInstanceId().equals(leaf(resolve(root, rootPath + "/meta/deprecatedID"))));
             var form = FormDefinition.createNew(targetXForm, id.targetFormVersionId().toString());
             require(form.getFormDef().getSubmissionProfile() == null ||
-                    form.getFormDef().getSubmissionProfile().ref == null);
+                    form.getFormDef().getSubmissionProfile().getRef() == null);
             var nativeRoot = form.getInstance().getRoot();
             require(nativeRoot.getName().equals(root.getLocalName()));
             require(nativeRoot.getChildMultiplicity("meta") == 1);
