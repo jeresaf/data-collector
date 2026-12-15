@@ -75,6 +75,49 @@ public class ExplicitMappingCustodyPossessionLedger {
         return evidence;
     }
 
+    /**
+     * Internal attestation evidence only. Pins come from independent server
+     * custody, not the enrollment or a caller-controlled external request.
+     * No network call or trusted-key write occurs under the enrollment lock.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ExplicitMappingCustodyAttestation.Evidence recordAttestation(
+            ExplicitMappingCustodyAttestation.Statement statement, String signature,
+            byte[] verifierSpki, String verifierPin, String provider, String policy) {
+        if (statement == null) throw rejected();
+        var proposal = lockedProposal(statement.scope().ceremony());
+        UUID request = proposal.ceremony().requestId();
+        var rows = jdbc.query("""
+                SELECT p.nonce,c.challenge_sha256,p.signature_sha256,p.verified_epoch_second
+                FROM typed_mapping_custody_possessions p
+                JOIN typed_mapping_custody_challenges c ON c.nonce=p.nonce AND c.request_id=p.request_id
+                WHERE p.request_id=? AND p.verified_epoch_second>=c.issued_epoch_second
+                  AND p.verified_epoch_second<c.expires_epoch_second
+                """, (rs,n)->new Possession(new ExplicitMappingCustodyAttestation.Scope(
+                    proposal.ceremony(),rs.getString(1),rs.getString(2),rs.getString(3)),rs.getLong(4)),request);
+        if (rows.size()!=1) throw rejected();
+        var possession = rows.get(0);
+        var evidence = ExplicitMappingCustodyAttestation.verify(possession.scope(),statement,signature,
+                verifierSpki,verifierPin,provider,policy,Instant.now(),possession.verifiedAt());
+        if (!evidence.verifiedAttestationSignature()) throw rejected();
+        if (!Integer.valueOf(0).equals(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM typed_mapping_custody_attestations WHERE request_id=?
+                """, Integer.class,request))) throw rejected();
+        if (jdbc.update("""
+                INSERT INTO typed_mapping_custody_attestations
+                (request_id,attestation_sha256,verifier_key_sha256,signature_sha256,provider_reference,
+                 policy_sha256,verification_evidence_sha256,verified_epoch_second,expires_epoch_second)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,request,digest(ExplicitMappingCustodyAttestation.canonicalBytes(statement)),
+                verifierPin,digest(Base64.getUrlDecoder().decode(signature)),provider,policy,
+                statement.verificationEvidenceSha256(),statement.verifiedAt(),statement.expiresAt())!=1)
+            throw rejected();
+        if (Instant.now().getEpochSecond()>=statement.expiresAt()) throw rejected();
+        return evidence;
+    }
+
+    private record Possession(ExplicitMappingCustodyAttestation.Scope scope,long verifiedAt) {}
+
     private record Stored(long issued,long expires,String hash) {}
 
     private void requireUnused(UUID request) {
