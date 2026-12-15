@@ -3231,9 +3231,30 @@ class OpenRosaRealHttpIntegrationTest {
                     "xml_submission_file", "submission.xml", "text/xml",
                     "<data>synthetic candidate</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             String wire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+            // Independent fixed synthetic fixture framing; no server-side digest accessor.
+            var deliveryBytes = new java.io.ByteArrayOutputStream();
+            try (var out = new java.io.DataOutputStream(deliveryBytes)) {
+                for (byte[] field : List.of(
+                        "DATA_COLLECTOR_RESTRICTED_DELIVERY_CANDIDATE_V1".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2Envelope.scope()),
+                        java.util.Base64.getUrlDecoder().decode(v2Envelope.signatureBase64Url()),
+                        consumptionReceipt.receiptId().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        consumptionReceipt.requestId().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+                    out.writeInt(field.length);
+                    out.write(field);
+                }
+                out.writeInt(1);
+                for (String field : List.of("/data/name", "TEXT", "M3D4B2B NONDISCLOSABLE TEST ANSWER")) {
+                    byte[] encoded = field.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    out.writeInt(encoded.length);
+                    out.write(encoded);
+                }
+            }
+            String deliveryCommitment = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(deliveryBytes.toByteArray()));
             java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
                     provenance = () -> mobileSignature.rehearseSubmissionV2(
-                            TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, parts);
+                            TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, deliveryCommitment, parts);
             assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
                     withMobileAuthentication(authorization, provenance).state());
             jdbcTemplate.update("""
@@ -3245,17 +3266,23 @@ class OpenRosaRealHttpIntegrationTest {
                     v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
                     signedIdentity.targetFormVersionId(), formId, newInstance, wire);
             try {
-                var verified = withMobileAuthentication(authorization, provenance);
-                assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY", verified.state());
-                assertFalse(verified.canSubmit());
-                assertFalse(verified.canTransfer());
-                assertFalse(verified.canReadHistoricalAnswers());
+                var verifiedProvenance = withMobileAuthentication(authorization, provenance);
+                assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY", verifiedProvenance.state());
+                assertFalse(verifiedProvenance.canSubmit());
+                assertFalse(verifiedProvenance.canTransfer());
+                assertFalse(verifiedProvenance.canReadHistoricalAnswers());
                 assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                         mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
-                                fabricatedReceipt, attemptId, parts)).state());
+                                consumptionReceipt, attemptId, "0".repeat(64), parts)).state());
                 assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                         mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
-                                consumptionReceipt, UUID.randomUUID(), parts)).state());
+                                consumptionReceipt, attemptId, null, parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                fabricatedReceipt, attemptId, deliveryCommitment, parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                consumptionReceipt, UUID.randomUUID(), deliveryCommitment, parts)).state());
                 parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
                         "xml_submission_file", "submission.xml", "text/xml",
                         "<data>changed</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));

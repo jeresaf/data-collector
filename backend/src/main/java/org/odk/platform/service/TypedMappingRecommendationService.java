@@ -318,14 +318,14 @@ public class TypedMappingRecommendationService {
     // is invoked only after committed mobile evidence inspection in the same snapshot.
     boolean rehearseRestrictedValues(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt,
-            NativeTypedMappingInspectionService nativeInspection) {
+            NativeTypedMappingInspectionService nativeInspection, String expectedDeliveryCommitment) {
         var identity = envelope.scope().mapping().identity();
         var data = sourceData(identity.projectId(), identity.workId());
         return identity.sourceSubmissionId().equals(data.sourceSubmissionId()) &&
                 identity.targetFormVersionId().equals(data.targetFormVersionId()) &&
                 identity.sourceInstanceId().equals(data.sourceInstanceId()) &&
                 nativeInspection.rehearseRestrictedValues(envelope, receipt, data.sourceXForm(),
-                        data.targetXForm(), data.sourceXml());
+                        data.targetXForm(), data.sourceXml(), expectedDeliveryCommitment);
     }
 
     // Package-internal, answer-free fingerprint projection for mobile evidence.

@@ -80,14 +80,20 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     public Evidence rehearseRestrictedV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt) {
-        // Self-invocation intentionally shares this method's fresh snapshot.
+        return rehearseRestrictedV2(project, work, envelope, receipt, null);
+    }
+
+    // Internal overload: all checks share the public caller's fresh snapshot.
+    private Evidence rehearseRestrictedV2(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, String expectedDeliveryCommitment) {
         var proof = inspectCommittedV2(project, work, envelope, receipt);
         if (!"MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(proof.state()))
             return blocked(proof.grantId());
         try {
             var scope = envelope.scope().mapping();
             var identity = scope.identity();
-            if (!recommendations.rehearseRestrictedValues(envelope, receipt, nativeInspection))
+            if (!recommendations.rehearseRestrictedValues(envelope, receipt, nativeInspection, expectedDeliveryCommitment))
                 return blocked(proof.grantId());
             Instant now = Instant.now();
             if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
@@ -109,9 +115,14 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public Evidence rehearseSubmissionV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
-            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId, String expectedDeliveryCommitment,
             org.springframework.util.MultiValueMap<String, org.springframework.web.multipart.MultipartFile> files) {
-        var proof = rehearseRestrictedV2(project, work, envelope, receipt);
+        // Missing commitments must not fall back to the general rehearsal.
+        if (expectedDeliveryCommitment == null || !expectedDeliveryCommitment.matches("[0-9a-f]{64}")) {
+            if (envelope != null) mobile.inspect(project, work, envelope.scope().mapping());
+            return blocked(null);
+        }
+        var proof = rehearseRestrictedV2(project, work, envelope, receipt, expectedDeliveryCommitment);
         if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(proof.state()))
             return blocked(proof.grantId());
         if (attemptId == null || new UUID(0, 0).equals(attemptId)) return blocked(proof.grantId());

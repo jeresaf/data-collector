@@ -182,11 +182,14 @@ public class NativeTypedMappingInspectionService {
     // Internal rehearsal: the candidate and its commitment never leave this method.
     boolean rehearseRestrictedValues(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt, String sourceXForm,
-            String targetXForm, String sourceXml) {
+            String targetXForm, String sourceXml, String expectedDeliveryCommitment) {
         var candidate = ExplicitMappingRestrictedDeliveryCandidate.prepare(
                 envelope, receipt, sourceXForm, targetXForm, sourceXml, loader);
         return !candidate.canTransfer() && !candidate.canSubmit() &&
-                candidate.answers().size() == envelope.scope().mapping().manifest().rules().size();
+                candidate.answers().size() == envelope.scope().mapping().manifest().rules().size() &&
+                (expectedDeliveryCommitment == null || MessageDigest.isEqual(
+                        candidate.commitmentSha256().getBytes(StandardCharsets.US_ASCII),
+                        expectedDeliveryCommitment.getBytes(StandardCharsets.US_ASCII)));
     }
 
     // Internal answer-free native schema check for an already authenticated,
