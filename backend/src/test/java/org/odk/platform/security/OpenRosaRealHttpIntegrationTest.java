@@ -3335,6 +3335,8 @@ class OpenRosaRealHttpIntegrationTest {
             try {
                 assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                         mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
             } finally {
                 jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
             }

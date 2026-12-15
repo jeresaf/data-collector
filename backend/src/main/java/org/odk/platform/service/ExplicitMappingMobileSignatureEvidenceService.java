@@ -71,19 +71,39 @@ public class ExplicitMappingMobileSignatureEvidenceService {
     }
 
     /**
-     * Internal rehearsal only: inspect committed evidence and project exact
-     * server-owned values in the same committed database snapshot.
-     * No answer, XML or low-entropy commitment leaves this boundary.
-     * A future delivery writer must independently serialize all live vetoes.
+     * Internal lock-ordered delivery rehearsal only. No answer, XML or
+     * low-entropy commitment leaves this boundary. Authenticate before
+     * acquiring locks and re-read committed evidence after any lock wait.
+     * Work and key locks serialize established work/key veto writers;
+     * they do not establish serialization of every administrative mutation.
      */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW,
+            rollbackFor = Exception.class)
     public Evidence rehearseRestrictedV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt) {
-        return rehearseRestrictedV2(project, work, envelope, receipt, null);
+        if (envelope == null) return blocked(null);
+        var scope = envelope.scope().mapping();
+        mobile.inspect(project, work, scope);
+        var identity = scope.identity();
+        try {
+            TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
+            ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
+            var evidence = rehearseRestrictedV2(project, work, envelope, receipt, null);
+            if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(evidence.state()))
+                return blocked(identity.grantId());
+            // Recheck live identity, exact committed receipt, consent and
+            // key validity after native processing. Never return values.
+            var current = inspectCommittedV2(project, work, envelope, receipt);
+            if (!"MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY".equals(current.state()))
+                return blocked(identity.grantId());
+            return evidence;
+        } catch (org.springframework.web.server.ResponseStatusException | IllegalStateException rejected) {
+            return blocked(identity.grantId());
+        }
     }
 
-    // Internal overload: all checks share the public caller's fresh snapshot.
+    // Internal overload: shares the enclosing caller's transaction; no delivery authority.
     private Evidence rehearseRestrictedV2(UUID project, UUID work,
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt, String expectedDeliveryCommitment) {

@@ -45,3 +45,14 @@ The new offline possession preflight requires exact-commit qualification.
 
 No historical answer endpoint, trusted key activation, or production submission authority is
 enabled by this change. Never relax prior gates to promote an incomplete feature.
+
+## Lock-ordered restricted delivery rehearsal candidate
+
+The public internal rehearsal uses a fresh read-committed transaction, authenticates
+before acquiring the work/key locks in the existing writer order, checks the exact
+committed V2 receipt and live evidence after lock acquisition, and repeats the live
+checks after native projection. The existing submission-provenance rehearsal remains
+read-only. The rehearsal returns evidence state only; no answer endpoint is added.
+Exact-commit H2/PostgreSQL qualification is pending. Work/key locking does not by
+itself establish serialization against all assignment, form, or reviewer changes.
+Operational authorization and owner custody gates remain blocked.
