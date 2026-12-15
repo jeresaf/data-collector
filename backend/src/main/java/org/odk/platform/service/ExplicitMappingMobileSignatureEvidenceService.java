@@ -173,7 +173,6 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             return blocked(proof.grantId());
         if (attemptId == null || new UUID(0, 0).equals(attemptId)) return blocked(proof.grantId());
         try {
-            var scope = envelope.scope().mapping();
             var attempts = jdbc.query("""
                     SELECT a.instance_id, a.wire_sha256
                     FROM protected_submission_attempts a
