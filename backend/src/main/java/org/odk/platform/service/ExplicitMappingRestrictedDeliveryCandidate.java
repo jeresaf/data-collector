@@ -69,6 +69,7 @@ final class ExplicitMappingRestrictedDeliveryCandidate {
                     !identity.recommendationId().equals(receipt.recommendationId()) ||
                     !nonNil(receipt.receiptId()) || !nonNil(receipt.requestId()))
                 throw rejected();
+            if (answers == null || answers.size() != scope.manifest().rules().size()) throw rejected();
             var snapshot = Map.copyOf(answers);
             var expectedPaths = scope.manifest().rules().stream()
                     .map(ExplicitMappingManifest.FieldRule::targetPath)
@@ -84,7 +85,8 @@ final class ExplicitMappingRestrictedDeliveryCandidate {
                 out.writeInt(scope.manifest().rules().size());
                 for (var rule : scope.manifest().rules()) {
                     String value = snapshot.get(rule.targetPath());
-                    if (value.isBlank() || value.length() > 16_384 ||
+                    if (value.length() > 16_384 || value.codePoints().allMatch(
+                            c -> Character.isWhitespace(c) || Character.isSpaceChar(c)) ||
                             !StandardCharsets.UTF_8.newEncoder().canEncode(value)) throw rejected();
                     frame(out, rule.targetPath().getBytes(StandardCharsets.US_ASCII));
                     frame(out, rule.type().name().getBytes(StandardCharsets.US_ASCII));
