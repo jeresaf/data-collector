@@ -29,6 +29,9 @@ public class ExplicitMappingTrustActivationRehearsal {
     private final ExplicitMappingCustodyPossessionLedger custody;
     private final ExplicitMappingTrustKeyResolver resolver;
 
+    @org.springframework.beans.factory.annotation.Value("${odk.custody.rotation-rehearsal.enabled:false}")
+    private boolean rehearsalEnabled;
+
     public record Evidence(String state) {
         public boolean trustedKeyRegistered() { return false; }
         public boolean canIssueGrant() { return false; }
@@ -39,7 +42,7 @@ public class ExplicitMappingTrustActivationRehearsal {
     public Evidence rehearseRotation(ExplicitMappingCustodyAttestation.Statement statement,
             String signature, byte[] verifierSpki, String verifierPin, String provider,
             String policy, UUID expectedWitness, String predecessorKey, String predecessorPin) {
-        if (TransactionSynchronizationManager.isActualTransactionActive() ||
+        if (!rehearsalEnabled || TransactionSynchronizationManager.isActualTransactionActive() ||
                 statement == null || expectedWitness == null ||
                 predecessorKey == null || !predecessorKey.matches("[A-Za-z0-9_.:-]{1,64}") ||
                 predecessorPin == null || !predecessorPin.matches("[0-9a-f]{64}"))
@@ -48,7 +51,8 @@ public class ExplicitMappingTrustActivationRehearsal {
         if (!actor.equals(expectedWitness)) throw rejected();
         var ceremony = statement.scope().ceremony();
         UUID project = ceremony.projectId();
-        if (predecessorKey.equals(ceremony.keyId()) || predecessorPin.equals(ceremony.keySha256()))
+        if (predecessorKey.equals(ceremony.keyId()) || predecessorPin.equals(ceremony.keySha256()) ||
+                predecessorPin.equals(verifierPin))
             throw rejected();
         var tx = new TransactionTemplate(transactions);
         tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -83,9 +87,15 @@ public class ExplicitMappingTrustActivationRehearsal {
             requireEligible(project,p.proposer(),false);
             requireEligible(project,p.reviewer(),true);
             requireEligible(project,actor,true);
+            if (!Integer.valueOf(3).equals(jdbc.queryForObject("""
+                    SELECT COUNT(DISTINCT LOWER(username)) FROM users WHERE id IN (?,?,?)
+                    """,Integer.class,p.proposer(),p.reviewer(),actor)) ||
+                    !Integer.valueOf(3).equals(jdbc.queryForObject("""
+                    SELECT COUNT(DISTINCT LOWER(email)) FROM users WHERE id IN (?,?,?)
+                    """,Integer.class,p.proposer(),p.reviewer(),actor))) throw rejected();
             ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc,project,predecessorKey);
             Instant now = Instant.now();
-            var old = resolver.resolve(project,predecessorKey,now).orElseThrow(ExplicitMappingTrustActivationRehearsal::rejected);
+            if (resolver.resolve(project,predecessorKey,now).isEmpty()) throw rejected();
             byte[] oldSpki = jdbc.queryForObject("""
                     SELECT public_key_spki FROM typed_mapping_trust_keys WHERE key_id=? AND project_id=?
                     """,byte[].class,predecessorKey,project);
