@@ -3302,6 +3302,21 @@ class OpenRosaRealHttpIntegrationTest {
                     withMobileAuthentication(authorization, provenance).state());
             var goodXmlPart = parts.getFirst("xml_submission_file");
             String goodXml = new String(goodXmlPart.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            // No reserved attempt exists yet: the receipt itself must block
+            // ordinary linked and headerless amendment intake.
+            String bypassInstance = "uuid:" + UUID.randomUUID();
+            String bypassXml = goodXml.replace(newInstance, bypassInstance);
+            for (String header : new String[]{null, work.toString()}) {
+                var deniedIntake = sendM3("POST", projectBase + "/submission",
+                        multipartM3(bypassXml), header);
+                assertEquals(409, deniedIntake.statusCode(), deniedIntake.body());
+                assertTrue(deniedIntake.body().contains("Explicit amendment acceptance unavailable"));
+            }
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?", Integer.class, bypassInstance));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",
+                    Integer.class, signedIdentity.sourceSubmissionId()));
             // Each negative case has its own matching persisted wire commitment.
             // Reject the content itself, not just a mismatch with the wire hash.
             for (String invalidXml : List.of(
@@ -3395,6 +3410,27 @@ class OpenRosaRealHttpIntegrationTest {
                 assertFalse(verifiedProvenance.canSubmit());
                 assertFalse(verifiedProvenance.canTransfer());
                 assertFalse(verifiedProvenance.canReadHistoricalAnswers());
+                // Even a genuine reserved attempt and byte-exact bound package
+                // cannot turn an inert V2 receipt into submission authority.
+                var boundIntake = HttpRequest.newBuilder(localUri(projectBase + "/submission"))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Authorization", authorization)
+                        .header("X-DataCollector-Work-Item-Id", work.toString())
+                        .header("X-DataCollector-Attempt-Id", attemptId.toString())
+                        .header("Content-Type", "multipart/form-data; boundary=m3Boundary")
+                        .POST(HttpRequest.BodyPublishers.ofString(multipartM3(goodXml)
+                                .replace("filename=\"record.xml\"", "filename=\"submission.xml\""),
+                                StandardCharsets.UTF_8)).build();
+                var deniedBoundIntake = client.send(boundIntake, HttpResponse.BodyHandlers.ofString());
+                assertEquals(409, deniedBoundIntake.statusCode(), deniedBoundIntake.body());
+                assertTrue(deniedBoundIntake.body().contains("Explicit amendment acceptance unavailable"));
+                assertEquals(0, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submissions WHERE instance_id=?", Integer.class, newInstance));
+                assertEquals(0, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",
+                        Integer.class, signedIdentity.sourceSubmissionId()));
+                assertEquals("READY", jdbcTemplate.queryForObject(
+                        "SELECT state FROM record_work_items WHERE id=?", String.class, work));
                 assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
                         mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
                                 consumptionReceipt, attemptId, "0".repeat(64), parts)).state());
