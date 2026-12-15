@@ -149,6 +149,32 @@ class ExplicitMappingAuthorizationEnvelopeTest {
         assertEquals(1296, v2Bytes.length);
         assertEquals("c0b7920296287c3847f8819675851aacfdcb9cb7ebce430a333c1f208693da6d",
                 java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(v2Bytes)));
+
+        // Same literal receipt and non-ASCII value as the Android V1
+        // delivery commitment vector; no private key or real data involved.
+        var deliveryEnvelope = new ExplicitMappingConsentBoundEnvelope.Envelope(consentBound,
+                Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[64]));
+        var deliveryReceipt = new ExplicitMappingConsumptionService.Receipt(
+                new UUID(0, 11), ids.get(0), ids.get(3), new UUID(0, 12));
+        var answers = java.util.Map.of("/data/renamed", " synthetic café ");
+        String deliveryHash = ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                deliveryEnvelope, deliveryReceipt, answers);
+        assertEquals("c29461bd87c55e3e898cb113f334c461c523e6c92923b842483a1924bbee9d6e", deliveryHash);
+        assertNotEquals(deliveryHash, ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                deliveryEnvelope, deliveryReceipt, java.util.Map.of("/data/renamed", "changed")));
+        var changedRequest = new ExplicitMappingConsumptionService.Receipt(
+                deliveryReceipt.receiptId(), deliveryReceipt.grantId(),
+                deliveryReceipt.recommendationId(), new UUID(0, 13));
+        assertNotEquals(deliveryHash, ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                deliveryEnvelope, changedRequest, answers));
+        for (String invalid : List.of("", "   ", "x".repeat(16_385), String.valueOf((char) 0xd800))) {
+            assertThrows(IllegalArgumentException.class, () -> ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                    deliveryEnvelope, deliveryReceipt, java.util.Map.of("/data/renamed", invalid)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                deliveryEnvelope, deliveryReceipt, java.util.Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> ExplicitMappingRestrictedDeliveryCandidate.commitment(
+                deliveryEnvelope, deliveryReceipt, java.util.Map.of("/data/renamed", "ok", "/data/extra", "hidden")));
     }
 
     @Test void verifiesOnlyInertEvidenceAndNeverConveysRights() throws Exception {
