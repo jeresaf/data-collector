@@ -15,8 +15,8 @@ import java.util.UUID;
 
 /**
  * Mobile-authenticated single-use evidence rehearsal. No answer extraction,
- * endpoint or production authority. Work and key locks are a foundation,
- * not proof of serialization against every administrative mutation.
+ * endpoint or production authority. Shares the application mutation lock
+ * order with restricted delivery; direct SQL writers remain out of scope.
  */
 @Service
 @RequiredArgsConstructor
@@ -33,8 +33,9 @@ public class ExplicitMappingConsentBoundConsumptionService {
         var scope = envelope.scope().mapping();
         var identity = scope.identity();
         mobile.inspect(project, work, scope);
-        TypedMappingRecommendationService.lockReadyWork(jdbc, project, work);
-        ExplicitMappingTrustKeyResolver.lockForEvidenceWrite(jdbc, project, identity.signingKeyId());
+        // Serialize against assignment, schema, identity, reviewer and key
+        // mutations before deriving current evidence or reserving a receipt.
+        verifier.lockRestrictedDeliveryScope(project, work, envelope);
         var proof = verifier.inspectV2(project, work, envelope);
         if (!"MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY".equals(proof.state()))
             throw new IllegalStateException("Current V2 evidence unavailable");
