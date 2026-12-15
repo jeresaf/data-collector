@@ -155,6 +155,29 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             if (!MessageDigest.isEqual(wire.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                     attempt.wireHash().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
                 return blocked(proof.grantId());
+            // Current explicit working-copy contract is XML-only. Validate
+            // the same bounded bytes again and verify the reserved identity.
+            if (files.size() != 1) return blocked(proof.grantId());
+            var xmlPart = files.getFirst("xml_submission_file");
+            byte[] bytes;
+            try (var input = xmlPart.getInputStream()) {
+                bytes = input.readNBytes(8_388_609);
+            }
+            try {
+                if (bytes.length == 0 || bytes.length > 8_388_608 ||
+                        bytes.length != xmlPart.getSize()) return blocked(proof.grantId());
+                // Bind native checking to the exact bytes, including against
+                // a mutable MultipartFile implementation.
+                // The wire hash was computed above; recompute against the same
+                // immutable bytes using the digest-only XML contract below.
+                if (!ProtectedSubmissionCommitment.fromXmlOnly(binding, bytes).equals(wire) ||
+                        !recommendations.rehearseAmendmentPackage(scope,
+                            java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                                .decode(java.nio.ByteBuffer.wrap(bytes)).toString(), attempt.instanceId()))
+                    return blocked(proof.grantId());
+            } finally {
+                java.util.Arrays.fill(bytes, (byte) 0);
+            }
             Instant now = Instant.now();
             if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
                     !now.isBefore(scope.consentExpiresAt()) ||

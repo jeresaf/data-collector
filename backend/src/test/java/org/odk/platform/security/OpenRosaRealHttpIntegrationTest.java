@@ -3229,7 +3229,8 @@ class OpenRosaRealHttpIntegrationTest {
             var parts = new org.springframework.util.LinkedMultiValueMap<String, org.springframework.web.multipart.MultipartFile>();
             parts.add("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
                     "xml_submission_file", "submission.xml", "text/xml",
-                    "<data>synthetic candidate</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                    m3Xml("2", newInstance, signedIdentity.sourceInstanceId(), "synthetic edited answer")
+                            .replace("synthetic note", "").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             String wire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
             // Independent fixed synthetic fixture framing; no server-side digest accessor.
             var deliveryBytes = new java.io.ByteArrayOutputStream();
@@ -3257,6 +3258,27 @@ class OpenRosaRealHttpIntegrationTest {
                             TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, deliveryCommitment, parts);
             assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
                     withMobileAuthentication(authorization, provenance).state());
+            var goodXmlPart = parts.getFirst("xml_submission_file");
+            parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                    "xml_submission_file", "submission.xml", "text/xml",
+                    m3Xml("2", newInstance, "uuid:" + UUID.randomUUID(), "synthetic edited answer")
+                        .replace("synthetic note", "").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            String wrongIdentityWire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+            jdbcTemplate.update("""
+                    INSERT INTO protected_submission_attempts
+                    (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                     source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
+                    v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
+                    signedIdentity.targetFormVersionId(), formId, newInstance, wrongIdentityWire);
+            try {
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, provenance).state());
+            } finally {
+                jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+                parts.set("xml_submission_file", goodXmlPart);
+            }
             jdbcTemplate.update("""
                     INSERT INTO protected_submission_attempts
                     (work_item_id, attempt_id, client_request_id, project_id, actor_id,

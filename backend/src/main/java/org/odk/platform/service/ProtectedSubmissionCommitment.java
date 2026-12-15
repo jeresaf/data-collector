@@ -116,6 +116,13 @@ public final class ProtectedSubmissionCommitment {
         return fromDigests(binding, xmlSize, xmlHash, parts);
     }
 
+    /** Internal exact XML-only byte contract for the native amendment check. */
+    static String fromXmlOnly(Binding binding, byte[] xml) {
+        require(xml != null && xml.length > 0 && xml.length <= MAX_XML);
+        return fromDigests(binding, xml.length, HexFormat.of().formatHex(digest().digest(xml)),
+                new ArrayList<>());
+    }
+
     /** Only use after the server has verified the actual persisted bytes and
      * attachment ownership. This is not a client-supplied manifest parser. */
     static String fromVerifiedCompletion(Binding binding, RecordWorkService.CompletionEvidence evidence) {

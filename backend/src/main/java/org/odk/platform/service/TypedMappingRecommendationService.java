@@ -328,6 +328,17 @@ public class TypedMappingRecommendationService {
                         data.targetXForm(), data.sourceXml(), expectedDeliveryCommitment);
     }
 
+    // Exact target comes from the server-owned historical work scope.
+    boolean rehearseAmendmentPackage(ExplicitMappingAuthorizationEnvelope.Scope scope,
+            String submitted, String instanceId) {
+        var id = scope.identity();
+        var data = sourceData(id.projectId(), id.workId());
+        return id.sourceSubmissionId().equals(data.sourceSubmissionId()) &&
+                id.targetFormVersionId().equals(data.targetFormVersionId()) &&
+                id.sourceInstanceId().equals(data.sourceInstanceId()) &&
+                ExplicitMappingAmendmentPackageProbe.accepts(data.targetXForm(), submitted, scope, instanceId);
+    }
+
     // Package-internal, answer-free fingerprint projection for mobile evidence.
     // Caller must independently establish mobile identity and assignment.
     boolean matchesLiveFingerprints(SignedMappingGrantVerifier.Grant identity) {
