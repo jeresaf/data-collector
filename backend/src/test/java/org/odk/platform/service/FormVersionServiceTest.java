@@ -32,7 +32,7 @@ class FormVersionServiceTest {
         when(repository.save(version)).thenReturn(version);
         assertSame(version, service.findLatestByFormId(formId).orElseThrow());
         assertSame(version, service.save(version));
-        verify(mutationLocks).lockProject(projectId);
+        verify(mutationLocks).lockProjectForVersion(version.getId());
         assertFalse(service.existsById(UUID.randomUUID()));
     }
 

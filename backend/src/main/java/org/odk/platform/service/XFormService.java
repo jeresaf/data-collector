@@ -56,9 +56,15 @@ public class XFormService {
     }
 
     public XForm save(XForm form) {
-        if (form == null || form.getProject() == null || form.getProject().getId() == null)
-            throw new IllegalArgumentException("Form project is required");
-        mutationLocks.lockProject(form.getProject().getId());
+        if (form == null) throw new IllegalArgumentException("Form is required");
+        if (form.getId() != null) {
+            // Resolve the persisted parent, not a possibly stale detached association.
+            mutationLocks.lockProjectForForm(form.getId());
+        } else {
+            if (form.getProject() == null || form.getProject().getId() == null)
+                throw new IllegalArgumentException("Form project is required");
+            mutationLocks.lockProject(form.getProject().getId());
+        }
         return xFormRepository.save(form);
     }
 

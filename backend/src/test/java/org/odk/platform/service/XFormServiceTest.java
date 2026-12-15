@@ -30,7 +30,7 @@ class XFormServiceTest {
         when(repository.save(form)).thenReturn(form);
         assertSame(form, service.findByIdAndProjectId(formId, projectId).orElseThrow());
         assertSame(form, service.save(form));
-        verify(mutationLocks).lockProject(projectId);
+        verify(mutationLocks).lockProjectForForm(formId);
         service.deleteById(formId);
         verify(mutationLocks).lockProjectForForm(formId);
         verify(repository).deleteById(formId);

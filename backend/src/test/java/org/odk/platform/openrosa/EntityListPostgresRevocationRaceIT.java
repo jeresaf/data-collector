@@ -159,7 +159,7 @@ class EntityListPostgresRevocationRaceIT {
         var pool = Executors.newSingleThreadExecutor();
         try (Connection revoker = fixture.data.getConnection()) {
             revoker.setAutoCommit(false);
-            fixture.revoke(revoker); // Hold membership row lock while publisher starts.
+            fixture.revoke(revoker); // Hold project-parent and membership locks while publisher starts.
             var started = new CountDownLatch(1);
             var future = pool.submit(() -> {
                 started.countDown();
@@ -173,8 +173,9 @@ class EntityListPostgresRevocationRaceIT {
             try (Connection observer = fixture.data.getConnection();
                  var watch = observer.prepareStatement(
                          "SELECT COUNT(*) FROM pg_stat_activity "
-                                 + "WHERE wait_event_type='Lock' AND query LIKE ?")) {
-                watch.setString(1, "%project_members%");
+                                 + "WHERE wait_event_type='Lock' AND (query LIKE ? OR query LIKE ?)")) {
+                watch.setString(1, "%projects%");
+                watch.setString(2, "%project_members%");
                 boolean blocked = false;
                 for (int i = 0; i < 60 && !blocked; i++) {
                     try (var rows = watch.executeQuery()) {
@@ -185,7 +186,7 @@ class EntityListPostgresRevocationRaceIT {
                         Thread.sleep(50);
                     }
                 }
-                assertTrue(blocked, "publisher must wait on the membership revocation lock");
+                assertTrue(blocked, "publisher must wait on the project/membership revocation lock");
             }
             revoker.commit();
             assertFalse(future.get(15, TimeUnit.SECONDS));
@@ -230,12 +231,12 @@ class EntityListPostgresRevocationRaceIT {
                 return true;
             });
             assertTrue(revokerStarted.await(5, TimeUnit.SECONDS));
-            // UPDATE must be blocked until the authorized publisher commits.
+            // The project-parent lock must block revocation until the authorized publisher commits.
             try (Connection observer = fixture.data.getConnection();
                  var watch = observer.prepareStatement(
                          "SELECT COUNT(*) FROM pg_stat_activity "
                                  + "WHERE wait_event_type='Lock' "
-                                 + "AND query LIKE '%UPDATE project_members%'")) {
+                                 + "AND (query LIKE '%projects%' OR query LIKE '%UPDATE project_members%')")) {
                 boolean blocked = false;
                 for (int i = 0; i < 60 && !blocked; i++) {
                     try (var rows = watch.executeQuery()) {
@@ -246,7 +247,7 @@ class EntityListPostgresRevocationRaceIT {
                         Thread.sleep(50);
                     }
                 }
-                assertTrue(blocked, "revocation should wait for publisher's permission lock");
+                assertTrue(blocked, "revocation should wait for publisher's project/permission lock");
             } finally {
                 allowCommit.countDown();
             }
