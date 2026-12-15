@@ -76,7 +76,8 @@ public class ExplicitMappingMobileSignatureEvidenceService {
      * Recover a previously committed V2 receipt after a lost response.
      * Only the original authenticated mobile scope, exact signed envelope
      * and original request ID can recover it. No new claim or answer access.
-     * A fresh transaction excludes the caller's uncommitted receipt writes.
+     * Call as a standalone request, never while holding a receipt writer's
+     * locks. A fresh transaction sees committed state only.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW)
     public java.util.Optional<ExplicitMappingConsumptionService.Receipt> recoverCommittedReceiptV2(
