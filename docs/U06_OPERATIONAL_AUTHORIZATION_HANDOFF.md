@@ -83,3 +83,7 @@ repository fixtures remain outside the production mutation contract.
 ## V2 receipt creation serialization
 
 V2 mobile receipt rehearsal now uses the same project/work/actor/reviewer/role/key lock order as restricted delivery, with fresh evidence checked after acquisition. A rollback-only authenticated integration probe holds the project lock and requires receipt creation to wait, then checks that the request claim does not survive rollback. The existing V1/V2 competing-consumption test remains intact. Exact-commit hosted qualification is pending; no operational permission or answer endpoint is introduced.
+
+## Restricted delivery commitment parity
+
+The internal candidate now shares a bounded pure framing helper with the backend synthetic test. The fixed non-ASCII Android delivery vector is asserted directly on the backend; missing/extra paths, malformed Unicode, blank and oversized values fail closed. This is digest parity, not authentication, confidentiality or a delivery endpoint. Operational custody and independent commitment distribution remain blocked. Exact-commit qualification pending.
