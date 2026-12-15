@@ -140,6 +140,28 @@ public class RecordWorkService {
                     UUID.class, work.sourceSubmissionId());
     }
 
+    // Until a separately qualified operational acceptance path exists, a
+    // committed V2 receipt must never be mistaken for ordinary amendment
+    // authority. Scope to the owned original, including alternate targets
+    // and omitted work headers. Follow-ups and unrelated originals are not
+    // affected. Intake and receipt writers share the original row lock.
+    private void requireNoPendingExplicitReceipt(UUID projectId, UUID actorId, UUID sourceId) {
+        Boolean pending = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM record_work_items w
+                    JOIN typed_mapping_consent_bound_registry r
+                      ON r.work_item_id=w.id AND r.project_id=w.project_id
+                     AND r.intended_actor_id=w.assigned_app_user_id
+                    JOIN typed_mapping_consent_bound_consumptions c
+                      ON c.grant_id=r.grant_id AND c.recommendation_id=r.recommendation_id
+                    WHERE w.project_id=? AND w.assigned_app_user_id=? AND w.source_submission_id=?
+                      AND w.work_type='AMENDMENT' AND w.state='READY'
+                )
+                """, Boolean.class, projectId, actorId, sourceId);
+        if (!Boolean.FALSE.equals(pending))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Explicit amendment acceptance unavailable");
+    }
+
     private FormVersion authorizeAttemptWork(AppUser actor, UUID projectId, WorkView work) {
         requireProtectedWorkType(work);
         if (!"READY".equals(work.state())) throw attemptConflict();
@@ -151,6 +173,7 @@ public class RecordWorkService {
                     source.getFormVersion() == null ||
                     !Objects.equals(work.sourceFormVersionId(), source.getFormVersion().getId()))
                 throw attemptConflict();
+            requireNoPendingExplicitReceipt(projectId, actor.getId(), source.getId());
             requireUnchangedSourceSinceWorkCreated(work.id(), source.getId());
             if (Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS(SELECT 1 FROM submission_versions WHERE submission_id=?)",
@@ -803,6 +826,10 @@ public class RecordWorkService {
     public void requireFreshAmendmentWork(
             UUID projectId, AppUser actor, Submission original,
             FormVersion target, String taskId) {
+        // OpenRosa intake holds the form and original-submission locks here.
+        // Check before the optional task header can bypass the linked path.
+        if (original != null && actor != null)
+            requireNoPendingExplicitReceipt(projectId, actor.getId(), original.getId());
         if (taskId == null || taskId.isBlank()) return;
         if (actor == null) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "App User required");
