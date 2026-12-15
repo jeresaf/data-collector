@@ -64,6 +64,8 @@ public class ExplicitMappingConsentBoundConsumptionService {
                   AND c.project_id=r.project_id AND c.work_item_id=r.work_item_id
                   AND c.intended_actor_id=r.intended_actor_id
                   AND c.source_submission_id=? AND c.target_form_version_id=?
+                  AND NOT EXISTS (SELECT 1 FROM submission_versions sv
+                      WHERE sv.submission_id=c.source_submission_id)
                   AND c.manifest_sha256=? AND c.attestation_sha256=?
                   AND c.subject_reference_sha256=? AND c.verification_evidence_sha256=?
                   AND c.verifier_reference=? AND c.verified_epoch_second=? AND c.expires_epoch_second=?
