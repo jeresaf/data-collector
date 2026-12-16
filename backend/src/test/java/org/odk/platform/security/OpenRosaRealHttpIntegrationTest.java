@@ -100,6 +100,8 @@ class OpenRosaRealHttpIntegrationTest {
                 new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.Set<UUID> delayedVerifiedResponses =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<UUID> delayedAcceptanceResponses =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
         @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
         @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
 
@@ -114,6 +116,8 @@ class OpenRosaRealHttpIntegrationTest {
                 @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
                 @org.springframework.web.bind.annotation.RequestHeader("X-DataCollector-Attempt-Id") UUID attempt,
                 @org.springframework.web.bind.annotation.RequestHeader("X-U06-Synthetic-Receipt-Id") UUID receipt,
+                @org.springframework.web.bind.annotation.RequestHeader(value="X-U06-Synthetic-Delay-Acceptance", required=false)
+                        String delayAcceptance,
                 org.springframework.web.multipart.MultipartHttpServletRequest request) {
             var fixture = fixtures.get(work);
             var denied = java.util.Map.<String,Object>of("state","BLOCKED_SYNTHETIC_ACCEPTANCE",
@@ -145,6 +149,15 @@ class OpenRosaRealHttpIntegrationTest {
             if (!Boolean.TRUE.equals(result))
                 return org.springframework.http.ResponseEntity.status(409)
                         .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            // TransactionTemplate has returned: persistence is already
+            // committed. Delay only the successful synthetic acknowledgement.
+            if ("once".equals(delayAcceptance) && delayedAcceptanceResponses.add(work)) {
+                try { Thread.sleep(25_000); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Synthetic acceptance delay interrupted");
+                }
+            }
             return org.springframework.http.ResponseEntity.ok()
                     .cacheControl(org.springframework.http.CacheControl.noStore())
                     .body(java.util.Map.<String,Object>of(
@@ -156,7 +169,12 @@ class OpenRosaRealHttpIntegrationTest {
             if (fixtures.putIfAbsent(fixture.work(),fixture)!=null)
                 throw new IllegalStateException("Duplicate synthetic fixture");
         }
-        void remove(UUID work) { fixtures.remove(work); delayedVerifiedResponses.remove(work); }
+        boolean acceptanceResponseWasDelayed(UUID work) { return delayedAcceptanceResponses.contains(work); }
+        void remove(UUID work) {
+            fixtures.remove(work);
+            delayedVerifiedResponses.remove(work);
+            delayedAcceptanceResponses.remove(work);
+        }
         @org.springframework.web.bind.annotation.PostMapping(
                 "/v1/projects/{project}/u06-synthetic-completion/{work}")
         public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> inspect(
@@ -3716,12 +3734,12 @@ class OpenRosaRealHttpIntegrationTest {
                         String acceptanceUrl = projectBase + "/u06-synthetic-acceptance/" + work;
                         String multipart = multipartM3(goodXml)
                                 .replace("filename=\"record.xml\"", "filename=\"submission.xml\"");
-                        java.util.function.BiFunction<UUID,String,HttpRequest.Builder> upload = (attempt,body) ->
+                        java.util.function.BiFunction<UUID,String,HttpRequest.Builder> upload = (attempt,uploadBody) ->
                                 HttpRequest.newBuilder(localUri(acceptanceUrl)).timeout(Duration.ofSeconds(20))
                                         .header("X-DataCollector-Attempt-Id",attempt.toString())
                                         .header("X-U06-Synthetic-Receipt-Id",consumptionReceipt.receiptId().toString())
                                         .header("Content-Type","multipart/form-data; boundary=m3Boundary")
-                                        .POST(HttpRequest.BodyPublishers.ofString(body,StandardCharsets.UTF_8));
+                                        .POST(HttpRequest.BodyPublishers.ofString(uploadBody,StandardCharsets.UTF_8));
                         assertEquals(401,client.send(upload.apply(attemptId,multipart).build(),
                                 HttpResponse.BodyHandlers.discarding()).statusCode());
                         assertEquals(409,client.send(upload.apply(UUID.randomUUID(),multipart)
@@ -3736,13 +3754,21 @@ class OpenRosaRealHttpIntegrationTest {
                         assertEquals(0,jdbcTemplate.queryForObject(
                                 "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
                                 Integer.class,work));
-                        var acceptedHttp = client.send(upload.apply(attemptId,multipart)
-                                .header("Authorization",authorization).build(),
-                                HttpResponse.BodyHandlers.discarding());
-                        assertEquals(200,acceptedHttp.statusCode());
-                        assertTrue(acceptedHttp.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
-                        // Discarded HTTP body is not a network fault. The durable
-                        // result must be recoverable in a fresh transaction.
+                        // The actual HTTP client must lose the response after
+                        // server commit, not simply discard a received body.
+                        assertThrows(java.net.http.HttpTimeoutException.class, () ->
+                                client.send(upload.apply(attemptId,multipart)
+                                        .header("Authorization",authorization)
+                                        .header("X-U06-Synthetic-Delay-Acceptance","once").build(),
+                                        HttpResponse.BodyHandlers.discarding()));
+                        assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
+                                "Timeout must occur after committed synthetic acceptance");
+                        assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                                "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                        assertEquals(1,jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
+                                Integer.class,work));
+                        // No repeat submission is needed to recover completion.
                         recovered = withMobileAuthentication(authorization,recoverCompletion);
                         String completionUrl = projectBase + "/u06-synthetic-completion/" + work;
                         var requestJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(query);
