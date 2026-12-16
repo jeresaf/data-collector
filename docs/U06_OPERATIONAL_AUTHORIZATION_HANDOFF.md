@@ -145,3 +145,7 @@ Backend 012cd84 passed all four hosted workflows. A separate synthetic HTTP inte
 ## Synthetic authenticated completion HTTP contract
 
 The committed synthetic baseline c4117b8 passed all four workflows. A test-classpath-only controller is explicitly imported into the disposable HTTP integration suite, with exact registered synthetic request metadata, real mobile Basic authentication, no-store response, and three answer-free evidence fields. The tests cover repeated completion recovery, changed wire commitment and missing authentication. No production route, live consent provider or acceptance switch is added. This is loopback HTTP contract coverage, not connected Android HTTPS or real interruption qualification. Exact-commit CI pending.
+
+## Connected synthetic completion fixture bridge
+
+The disposable committed acceptance test optionally publishes an atomic fixture JSON file to a test-runner-selected private directory and waits for a bounded device-pass marker. The file contains synthetic Basic credentials and receipt/attempt/hash metadata only, never source or corrected answers or signing private keys. The existing test-only HTTP controller remains registered while the device test runs. This path is test classpath only and opt-in via the JVM property u06.synthetic.device.bridge; ordinary CI tests do not wait. The file is not a release artifact. No production endpoint or acceptance switch added. Connected qualification pending.
