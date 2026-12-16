@@ -103,6 +103,21 @@ class PostgreSqlContainerMigrationIT {
     String submissionsRoot;
 
     @Test
+    void explicitCompletionMigrationInstallsEmptyAppendOnlyEvidence() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_v2_completion_evidence'
+                  AND constraint_type='FOREIGN KEY'
+                """,Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN
+                ('mapping_v2_completion_append_only','mapping_v2_completion_no_truncate')
+                """,Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence",Integer.class)).isZero();
+    }
+
+    @Test
     void activationAuditMigrationInstallsScopedAppendOnlyBoundary() {
         assertThat(jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.table_constraints
