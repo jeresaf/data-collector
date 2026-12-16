@@ -160,6 +160,25 @@ class ExplicitMappingAuthorizationEnvelopeTest {
         String deliveryHash = ExplicitMappingRestrictedDeliveryCandidate.commitment(
                 deliveryEnvelope, deliveryReceipt, answers);
         assertEquals("c29461bd87c55e3e898cb113f334c461c523e6c92923b842483a1924bbee9d6e", deliveryHash);
+        byte[] deliveryFrame = ExplicitMappingRestrictedDeliveryCandidate.wireFrame(
+                deliveryEnvelope, deliveryReceipt, answers);
+        assertEquals(deliveryHash, java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(deliveryFrame)));
+        try (var wire = new java.io.DataInputStream(new java.io.ByteArrayInputStream(deliveryFrame))) {
+            assertEquals("DATA_COLLECTOR_RESTRICTED_DELIVERY_CANDIDATE_V1",
+                    new String(wire.readNBytes(wire.readInt()), java.nio.charset.StandardCharsets.US_ASCII));
+            assertArrayEquals(v2Bytes, wire.readNBytes(wire.readInt()));
+            assertArrayEquals(new byte[64], wire.readNBytes(wire.readInt()));
+            assertEquals(deliveryReceipt.receiptId().toString(),
+                    new String(wire.readNBytes(wire.readInt()), java.nio.charset.StandardCharsets.US_ASCII));
+            assertEquals(deliveryReceipt.requestId().toString(),
+                    new String(wire.readNBytes(wire.readInt()), java.nio.charset.StandardCharsets.US_ASCII));
+            assertEquals(1, wire.readInt());
+            for (String expected : List.of("/data/renamed", "TEXT", " synthetic café "))
+                assertEquals(expected, new String(wire.readNBytes(wire.readInt()),
+                        java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(-1,wire.read());
+        }
         assertNotEquals(deliveryHash, ExplicitMappingRestrictedDeliveryCandidate.commitment(
                 deliveryEnvelope, deliveryReceipt, java.util.Map.of("/data/renamed", "changed")));
         var changedRequest = new ExplicitMappingConsumptionService.Receipt(
