@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true", "odk.custody.explicit-attempt-rehearsal.enabled=true", "odk.custody.explicit-acceptance-rehearsal.enabled=true"}
 )
+@org.springframework.context.annotation.Import(OpenRosaRealHttpIntegrationTest.SyntheticCompletionController.class)
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -85,6 +86,45 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
     @Autowired private org.odk.platform.service.OpenRosaSubmissionService explicitAcceptance;
+    @Autowired private SyntheticCompletionController syntheticCompletionHttp;
+
+    // Test classpath only: no production route or configuration switch.
+    @org.springframework.web.bind.annotation.RestController
+    static class SyntheticCompletionController {
+        record Fixture(UUID project, UUID work,
+                org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+                org.odk.platform.service.ExplicitMappingConsumptionService.Receipt receipt,
+                UUID attempt, java.util.Map<String,String> expected) {}
+        private final java.util.concurrent.ConcurrentMap<UUID,Fixture> fixtures =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
+        void register(Fixture fixture) {
+            if (fixtures.putIfAbsent(fixture.work(),fixture)!=null)
+                throw new IllegalStateException("Duplicate synthetic fixture");
+        }
+        void remove(UUID work) { fixtures.remove(work); }
+        @org.springframework.web.bind.annotation.PostMapping(
+                "/v1/projects/{project}/u06-synthetic-completion/{work}")
+        public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> inspect(
+                @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
+                @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
+                @org.springframework.web.bind.annotation.RequestBody java.util.Map<String,String> request) {
+            var fixture = fixtures.get(work);
+            var response = java.util.Map.<String,Object>of("state","BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                    "canSubmit",false,"canReadHistoricalAnswers",false);
+            if (fixture==null || !fixture.project().equals(project) || !fixture.expected().equals(request))
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(response);
+            var result = acceptance.recoverExplicitCompletionV2(project,work,fixture.envelope(),
+                    fixture.receipt(),fixture.attempt());
+            return org.springframework.http.ResponseEntity
+                    .status("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(result.state())?200:409)
+                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(java.util.Map.<String,Object>of("state",result.state(),"canSubmit",false,
+                            "canReadHistoricalAnswers",false));
+        }
+    }
+
     @Autowired private org.odk.platform.service.ExplicitMappingCustodyPossessionLedger custodyPossession;
     @Autowired private org.odk.platform.service.ExplicitMappingTrustActivationRehearsal activationRehearsal;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
@@ -3610,6 +3650,44 @@ class OpenRosaRealHttpIntegrationTest {
                     // Simulate a lost acknowledgement: discard the return value
                     // and recover using a separate authenticated transaction.
                     var recovered = withMobileAuthentication(authorization,recoverCompletion);
+                    // A test-classpath-only transport contract: real Basic auth,
+                    // exact metadata, no-store, and no answer or child-ID response.
+                    var query = java.util.Map.of("receiptId",consumptionReceipt.receiptId().toString(),
+                            "requestId",consumptionReceipt.requestId().toString(),
+                            "attemptId",attemptId.toString(),"wireSha256",wire,
+                            "envelopeSha256",java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                                    .digest(org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2Envelope.scope()))),
+                            "signatureSha256",java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                                    .digest(Base64.getUrlDecoder().decode(v2Envelope.signatureBase64Url()))));
+                    syntheticCompletionHttp.register(new SyntheticCompletionController.Fixture(
+                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId,query));
+                    try {
+                        String completionUrl = projectBase + "/u06-synthetic-completion/" + work;
+                        var requestJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(query);
+                        var httpRecovery = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                                .header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+                        var httpResult = client.send(httpRecovery,HttpResponse.BodyHandlers.ofString());
+                        assertEquals(200,httpResult.statusCode(),httpResult.body());
+                        assertTrue(httpResult.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+                        var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(httpResult.body());
+                        assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",body.get("state").asText());
+                        assertEquals(3,body.size());
+                        assertFalse(body.get("canSubmit").asBoolean());
+                        assertFalse(body.get("canReadHistoricalAnswers").asBoolean());
+                        assertEquals(httpResult.body(),client.send(httpRecovery,HttpResponse.BodyHandlers.ofString()).body());
+                        var wrong = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                                .header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson.replace(wire,"0".repeat(64)))).build();
+                        assertEquals(409,client.send(wrong,HttpResponse.BodyHandlers.ofString()).statusCode());
+                        var anonymous = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+                        assertEquals(401,client.send(anonymous,HttpResponse.BodyHandlers.ofString()).statusCode());
+                    } finally { syntheticCompletionHttp.remove(work); }
+
                     assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",recovered.state());
                     assertFalse(recovered.canSubmit());
                     assertFalse(recovered.canReadHistoricalAnswers());
