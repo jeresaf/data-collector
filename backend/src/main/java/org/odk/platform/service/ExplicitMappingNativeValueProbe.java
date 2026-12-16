@@ -30,10 +30,11 @@ final class ExplicitMappingNativeValueProbe {
             // A fresh native entry model; never mutate an existing user's draft.
             var form = FormDefinition.createNew(targetXForm, scope.identity().targetFormVersionId().toString());
             var applied = new HashSet<String>();
+            var expectedNative = new java.util.LinkedHashMap<String,Object>();
             for (int steps=0; steps<10000; steps++) {
                 int event = form.stepToNextEvent();
                 if (event == FormEntryController.EVENT_END_OF_FORM)
-                    return applied.equals(values.keySet());
+                    return applied.equals(values.keySet()) && retainsNativeValues(form, expectedNative);
                 if (event != FormEntryController.EVENT_QUESTION) continue;
                 var prompt = form.getCurrentPrompt();
                 if (prompt == null) return false;
@@ -53,13 +54,39 @@ final class ExplicitMappingNativeValueProbe {
                 String value = values.get(path);
                 var answer = rule.type() == ExplicitMappingManifest.ScalarType.TEXT
                         ? new StringData(value) : form.parseAnswer(value);
-                if (answer == null || form.answerQuestion(answer) != FormEntryController.ANSWER_OK)
-                    return false;
+                if (answer == null || answer.getValue() == null) return false;
+                // Snapshot the parsed native value before later answers can
+                // trigger recalculation or otherwise change the instance.
+                Object expected = answer.getValue();
+                if (expected instanceof java.util.Date date) expected = new java.util.Date(date.getTime());
+                expectedNative.put(path, expected);
+                if (form.answerQuestion(answer) != FormEntryController.ANSWER_OK) return false;
             }
             return false;
         } catch (Exception rejected) {
             return false;
         }
+    }
+
+    // Match exact unique native paths after all answers have been applied.
+    // A successful per-question answer alone does not prove final retention.
+    static boolean retainsNativeValues(FormDefinition form, Map<String,Object> expected) {
+        if (form == null || expected == null || expected.isEmpty()) return false;
+        for (var entry : expected.entrySet()) {
+            if (entry.getKey() == null || !entry.getKey().startsWith("/") || entry.getValue() == null)
+                return false;
+            String[] parts = entry.getKey().substring(1).split("/",-1);
+            var node = form.getInstance().getRoot();
+            if (parts.length<2 || !parts[0].equals(node.getName())) return false;
+            for (int i=1; i<parts.length; i++) {
+                if (parts[i].isEmpty() || node.getChildMultiplicity(parts[i])!=1) return false;
+                node = node.getChild(parts[i],0);
+                if (node==null) return false;
+            }
+            if (!node.isLeaf() || node.getValue()==null ||
+                    !java.util.Objects.equals(entry.getValue(),node.getValue().getValue())) return false;
+        }
+        return true;
     }
 
     private static boolean fingerprint(String xml, String expected) throws Exception {
