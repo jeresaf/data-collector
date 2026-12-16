@@ -2411,8 +2411,18 @@ class OpenRosaRealHttpIntegrationTest {
         exerciseExplicitConsumption(false, false, true);
     }
 
+    @Test
+    void u06SyntheticCommittedExplicitAmendmentRecoversAfterLostAcknowledgement() throws Exception {
+        exerciseExplicitConsumption(true,false,false,true);
+    }
+
     private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
                                              boolean keyRevocationWins) throws Exception {
+        exerciseExplicitConsumption(mobileWins,withdrawalWins,keyRevocationWins,false);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
+                                             boolean keyRevocationWins, boolean committedQualification) throws Exception {
         var f = m3d4b2bFixture();
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         String base = m3d4b2b2bNativeUrl(f);
@@ -3578,8 +3588,67 @@ class OpenRosaRealHttpIntegrationTest {
                         SELECT COUNT(*) FROM protected_submission_attempts
                         WHERE attempt_id=? AND accepted_submission_id IS NOT NULL
                         """, Integer.class, attemptId));
+                if (committedQualification) {
+                    parts.set("xml_submission_file",goodXmlPart);
+                    // Only test sources can invoke the private core without the
+                    // rollback-only wrapper. This database is disposable and
+                    // the fixture contains only synthetic records.
+                    var isolatedCommit = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+                    isolatedCommit.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                    isolatedCommit.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+                    withMobileAuthentication(authorization, () -> isolatedCommit.execute(tx -> {
+                        var targetService = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(explicitAcceptance);
+                        org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence result =
+                                org.springframework.test.util.ReflectionTestUtils.invokeMethod(targetService,
+                                        "exerciseExplicitAcceptanceInTransaction",TEST_PROJECT_ID,work,v2Envelope,
+                                        consumptionReceipt,attemptId,deliveryCommitment,parts);
+                        assertNotNull(result);
+                        assertEquals("MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY",result.state());
+                        assertFalse(result.canSubmit());
+                        return Boolean.TRUE;
+                    }));
+                    // Simulate a lost acknowledgement: discard the return value
+                    // and recover using a separate authenticated transaction.
+                    var recovered = withMobileAuthentication(authorization,recoverCompletion);
+                    assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",recovered.state());
+                    assertFalse(recovered.canSubmit());
+                    assertFalse(recovered.canReadHistoricalAnswers());
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,v2Envelope,
+                                    fabricatedReceipt,attemptId)).state());
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,v2Envelope,
+                                    consumptionReceipt,UUID.randomUUID())).state());
+                    assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                            "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                    assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                            "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE receipt_id=? AND attempt_id=?",
+                            Integer.class,consumptionReceipt.receiptId(),attemptId));
+                    // Exact HTTP replay acknowledges existing completion only.
+                    var replay = client.send(boundIntake,HttpResponse.BodyHandlers.ofString());
+                    assertEquals(201,replay.statusCode(),replay.body());
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    return;
+                }
             } finally {
-                jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+                // The committed synthetic case intentionally retains immutable
+                // evidence until the integration database is destroyed.
+                if (Integer.valueOf(0).equals(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE attempt_id=?",Integer.class,attemptId)))
+                    jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
             }
         }
         if (mobileWins) {
