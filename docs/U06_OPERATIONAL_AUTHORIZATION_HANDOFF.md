@@ -121,3 +121,7 @@ On 581c6bc both PostgreSQL jobs failed at the rehearsal's default-disabled guard
 ## V24 qualification correction and final native value retention
 
 Both PostgreSQL runs on 6bf82b5 completed all 43 HTTP integration tests successfully, including all three rollback-only activation lifecycle paths. The only failing test in each 124-test run was the V23 attestation constraint count, which must include V24's intentionally added composite unique constraint. The corrected assertion additionally checks the named constraint. Restricted-delivery candidate rehearsal now snapshots parsed native scalar values and verifies that each exact, unique native path still holds its expected value after all question events, rather than relying only on per-question success. Added synthetic mutation and missing-path regressions. No operational delivery or activation enabled. Exact-commit qualification pending.
+
+## Bounded restricted delivery wire contract
+
+The candidate's existing canonical commitment framing is now reusable as an internal binary wire-frame helper, capped at 2 MiB. The existing cross-platform commitment vector is unchanged; tests assert the complete frame, exact envelope, receipt/request, ordered mapped fields and absence of trailing bytes. No endpoint or authorization is added. The bytes contain historical values and must never be logged or exposed without operational approval. Exact-commit CI pending.
