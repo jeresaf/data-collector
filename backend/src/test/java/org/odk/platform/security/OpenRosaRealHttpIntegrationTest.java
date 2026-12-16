@@ -95,12 +95,62 @@ class OpenRosaRealHttpIntegrationTest {
         record Fixture(UUID project, UUID work,
                 org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope envelope,
                 org.odk.platform.service.ExplicitMappingConsumptionService.Receipt receipt,
-                UUID attempt, java.util.Map<String,String> expected) {}
+                UUID attempt, String deliveryCommitment, java.util.Map<String,String> expected) {}
         private final java.util.concurrent.ConcurrentMap<UUID,Fixture> fixtures =
                 new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.Set<UUID> delayedVerifiedResponses =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
         @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
+        @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
+
+        // Disposable synthetic fixture only. No production controller or commit
+        // switch exists. Resolve all authorization material from the registered
+        // fixture, not from the multipart body or caller-supplied envelope.
+        @org.springframework.web.bind.annotation.PostMapping(
+                value="/v1/projects/{project}/u06-synthetic-acceptance/{work}",
+                consumes="multipart/form-data")
+        public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> submit(
+                @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
+                @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
+                @org.springframework.web.bind.annotation.RequestHeader("X-DataCollector-Attempt-Id") UUID attempt,
+                @org.springframework.web.bind.annotation.RequestHeader("X-U06-Synthetic-Receipt-Id") UUID receipt,
+                org.springframework.web.multipart.MultipartHttpServletRequest request) {
+            var fixture = fixtures.get(work);
+            var denied = java.util.Map.<String,Object>of("state","BLOCKED_SYNTHETIC_ACCEPTANCE",
+                    "canSubmit",false,"canReadHistoricalAnswers",false);
+            var parts = request.getMultiFileMap();
+            if (fixture==null || !fixture.project().equals(project) ||
+                    !fixture.attempt().equals(attempt) || !fixture.receipt().receiptId().equals(receipt) ||
+                    !request.getParameterMap().isEmpty() ||
+                    parts.size()!=1 || parts.get("xml_submission_file")==null ||
+                    parts.get("xml_submission_file").size()!=1)
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            var transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
+            transaction.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+            var result = transaction.execute(tx -> {
+                var target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(acceptance);
+                org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence evidence =
+                        org.springframework.test.util.ReflectionTestUtils.invokeMethod(target,
+                                "exerciseExplicitAcceptanceInTransaction",project,work,fixture.envelope(),
+                                fixture.receipt(),attempt,fixture.deliveryCommitment(),parts);
+                if (evidence==null || !"MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY".equals(evidence.state())
+                        || evidence.canSubmit() || evidence.canReadHistoricalAnswers()) {
+                    tx.setRollbackOnly();
+                    return false;
+                }
+                return true;
+            });
+            if (!Boolean.TRUE.equals(result))
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            return org.springframework.http.ResponseEntity.ok()
+                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(java.util.Map.<String,Object>of(
+                            "state","MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY",
+                            "canSubmit",false,"canReadHistoricalAnswers",false));
+        }
         boolean verifiedResponseWasDelayed(UUID work) { return delayedVerifiedResponses.contains(work); }
         void register(Fixture fixture) {
             if (fixtures.putIfAbsent(fixture.work(),fixture)!=null)
@@ -3648,26 +3698,8 @@ class OpenRosaRealHttpIntegrationTest {
                         """, Integer.class, attemptId));
                 if (committedQualification) {
                     parts.set("xml_submission_file",goodXmlPart);
-                    // Only test sources can invoke the private core without the
-                    // rollback-only wrapper. This database is disposable and
-                    // the fixture contains only synthetic records.
-                    var isolatedCommit = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
-                    isolatedCommit.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-                    isolatedCommit.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
-                    withMobileAuthentication(authorization, () -> isolatedCommit.execute(tx -> {
-                        var targetService = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(explicitAcceptance);
-                        org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence result =
-                                org.springframework.test.util.ReflectionTestUtils.invokeMethod(targetService,
-                                        "exerciseExplicitAcceptanceInTransaction",TEST_PROJECT_ID,work,v2Envelope,
-                                        consumptionReceipt,attemptId,deliveryCommitment,parts);
-                        assertNotNull(result);
-                        assertEquals("MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY",result.state());
-                        assertFalse(result.canSubmit());
-                        return Boolean.TRUE;
-                    }));
-                    // Simulate a lost acknowledgement: discard the return value
-                    // and recover using a separate authenticated transaction.
-                    var recovered = withMobileAuthentication(authorization,recoverCompletion);
+                    // Acceptance will be committed by the disposable HTTP
+                    // controller using the real multipart parser and Basic filter.
                     // A test-classpath-only transport contract: real Basic auth,
                     // exact metadata, no-store, and no answer or child-ID response.
                     var query = java.util.Map.of("receiptId",consumptionReceipt.receiptId().toString(),
@@ -3678,8 +3710,40 @@ class OpenRosaRealHttpIntegrationTest {
                             "signatureSha256",java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                                     .digest(Base64.getUrlDecoder().decode(v2Envelope.signatureBase64Url()))));
                     syntheticCompletionHttp.register(new SyntheticCompletionController.Fixture(
-                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId,query));
+                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId,deliveryCommitment,query));
+                    org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence recovered;
                     try {
+                        String acceptanceUrl = projectBase + "/u06-synthetic-acceptance/" + work;
+                        String multipart = multipartM3(goodXml)
+                                .replace("filename=\"record.xml\"", "filename=\"submission.xml\"");
+                        java.util.function.BiFunction<UUID,String,HttpRequest.Builder> upload = (attempt,body) ->
+                                HttpRequest.newBuilder(localUri(acceptanceUrl)).timeout(Duration.ofSeconds(20))
+                                        .header("X-DataCollector-Attempt-Id",attempt.toString())
+                                        .header("X-U06-Synthetic-Receipt-Id",consumptionReceipt.receiptId().toString())
+                                        .header("Content-Type","multipart/form-data; boundary=m3Boundary")
+                                        .POST(HttpRequest.BodyPublishers.ofString(body,StandardCharsets.UTF_8));
+                        assertEquals(401,client.send(upload.apply(attemptId,multipart).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        assertEquals(409,client.send(upload.apply(UUID.randomUUID(),multipart)
+                                .header("Authorization",authorization).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        assertEquals(409,client.send(upload.apply(attemptId,multipart.replace(
+                                "synthetic edited answer","different synthetic answer"))
+                                .header("Authorization",authorization).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        assertEquals("READY",jdbcTemplate.queryForObject(
+                                "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                        assertEquals(0,jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
+                                Integer.class,work));
+                        var acceptedHttp = client.send(upload.apply(attemptId,multipart)
+                                .header("Authorization",authorization).build(),
+                                HttpResponse.BodyHandlers.discarding());
+                        assertEquals(200,acceptedHttp.statusCode());
+                        assertTrue(acceptedHttp.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+                        // Discarded HTTP body is not a network fault. The durable
+                        // result must be recoverable in a fresh transaction.
+                        recovered = withMobileAuthentication(authorization,recoverCompletion);
                         String completionUrl = projectBase + "/u06-synthetic-completion/" + work;
                         var requestJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(query);
                         var httpRecovery = HttpRequest.newBuilder(localUri(completionUrl))
