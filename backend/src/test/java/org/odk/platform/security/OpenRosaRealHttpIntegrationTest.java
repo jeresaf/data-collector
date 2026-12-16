@@ -3641,6 +3641,34 @@ class OpenRosaRealHttpIntegrationTest {
                     assertEquals(1,jdbcTemplate.queryForObject(
                             "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
                     assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    var wrongSignature = new org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope(
+                            v2Envelope.scope(),java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[64]));
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,wrongSignature,
+                                    consumptionReceipt,attemptId)).state());
+                    var changedReplay = HttpRequest.newBuilder(localUri(projectBase + "/submission"))
+                            .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                            .header("X-DataCollector-Work-Item-Id",work.toString())
+                            .header("X-DataCollector-Attempt-Id",attemptId.toString())
+                            .header("Content-Type","multipart/form-data; boundary=m3Boundary")
+                            .POST(HttpRequest.BodyPublishers.ofString(multipartM3(
+                                    goodXml.replace("synthetic edited answer","changed synthetic answer"))
+                                    .replace("filename=\"record.xml\"","filename=\"submission.xml\""),
+                                    StandardCharsets.UTF_8)).build();
+                    assertEquals(409,client.send(changedReplay,HttpResponse.BodyHandlers.ofString()).statusCode());
+                    if ("PostgreSQL".equals(jdbcTemplate.execute(
+                            (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                                    connection.getMetaData().getDatabaseProductName()))) {
+                        for (String mutation : List.of(
+                                "UPDATE typed_mapping_v2_completion_evidence SET wire_sha256=wire_sha256 WHERE receipt_id=?",
+                                "DELETE FROM typed_mapping_v2_completion_evidence WHERE receipt_id=?")) {
+                            assertThrows(org.springframework.dao.DataAccessException.class,
+                                    () -> jdbcTemplate.update(mutation,consumptionReceipt.receiptId()));
+                        }
+                        assertThrows(org.springframework.dao.DataAccessException.class,() ->
+                                jdbcTemplate.execute("TRUNCATE TABLE typed_mapping_v2_completion_evidence"));
+                    }
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
                     return;
                 }
             } finally {
