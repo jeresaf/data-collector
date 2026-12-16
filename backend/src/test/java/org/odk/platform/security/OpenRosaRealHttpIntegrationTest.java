@@ -98,18 +98,23 @@ class OpenRosaRealHttpIntegrationTest {
                 UUID attempt, java.util.Map<String,String> expected) {}
         private final java.util.concurrent.ConcurrentMap<UUID,Fixture> fixtures =
                 new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<UUID> delayedVerifiedResponses =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
         @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
+        boolean verifiedResponseWasDelayed(UUID work) { return delayedVerifiedResponses.contains(work); }
         void register(Fixture fixture) {
             if (fixtures.putIfAbsent(fixture.work(),fixture)!=null)
                 throw new IllegalStateException("Duplicate synthetic fixture");
         }
-        void remove(UUID work) { fixtures.remove(work); }
+        void remove(UUID work) { fixtures.remove(work); delayedVerifiedResponses.remove(work); }
         @org.springframework.web.bind.annotation.PostMapping(
                 "/v1/projects/{project}/u06-synthetic-completion/{work}")
         public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> inspect(
                 @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
                 @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
-                @org.springframework.web.bind.annotation.RequestBody java.util.Map<String,String> request) {
+                @org.springframework.web.bind.annotation.RequestBody java.util.Map<String,String> request,
+                @org.springframework.web.bind.annotation.RequestHeader(value="X-U06-Synthetic-Delay-Response", required=false)
+                        String delayResponse) {
             var fixture = fixtures.get(work);
             var response = java.util.Map.<String,Object>of("state","BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
                     "canSubmit",false,"canReadHistoricalAnswers",false);
@@ -118,6 +123,18 @@ class OpenRosaRealHttpIntegrationTest {
                         .cacheControl(org.springframework.http.CacheControl.noStore()).body(response);
             var result = acceptance.recoverExplicitCompletionV2(project,work,fixture.envelope(),
                     fixture.receipt(),fixture.attempt());
+            // Only the disposable bridge can request one delayed positive
+            // response. The recovery transaction has already completed.
+            if ("once".equals(delayResponse) &&
+                    System.getProperty("u06.synthetic.device.bridge")!=null &&
+                    "MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(result.state()) &&
+                    delayedVerifiedResponses.add(work)) {
+                try { Thread.sleep(25_000); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Synthetic delay interrupted");
+                }
+            }
             return org.springframework.http.ResponseEntity
                     .status("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(result.state())?200:409)
                     .cacheControl(org.springframework.http.CacheControl.noStore())
@@ -3718,6 +3735,8 @@ class OpenRosaRealHttpIntegrationTest {
                                     System.nanoTime()<deadline) Thread.sleep(500);
                             assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),
                                     "Connected synthetic completion device did not finish");
+                            assertTrue(syntheticCompletionHttp.verifiedResponseWasDelayed(work),
+                                    "Device must interrupt one independently verified recovery response");
                         }
                     } finally { syntheticCompletionHttp.remove(work); }
 
