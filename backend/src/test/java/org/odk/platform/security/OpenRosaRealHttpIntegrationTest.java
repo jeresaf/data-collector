@@ -3754,13 +3754,56 @@ class OpenRosaRealHttpIntegrationTest {
                         assertEquals(0,jdbcTemplate.queryForObject(
                                 "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
                                 Integer.class,work));
-                        // The actual HTTP client must lose the response after
-                        // server commit, not simply discard a received body.
-                        assertThrows(java.net.http.HttpTimeoutException.class, () ->
-                                client.send(upload.apply(attemptId,multipart)
-                                        .header("Authorization",authorization)
-                                        .header("X-U06-Synthetic-Delay-Acceptance","once").build(),
-                                        HttpResponse.BodyHandlers.discarding()));
+                        String bridgeDir = System.getProperty("u06.synthetic.device.bridge");
+                        boolean deviceUpload = Boolean.getBoolean("u06.synthetic.device.upload");
+                        if (deviceUpload) {
+                            if (bridgeDir == null || bridgeDir.isBlank())
+                                throw new IllegalStateException("Disposable device bridge required");
+                            // Device mode publishes a still-READY synthetic fixture only
+                            // after the runner has built and installed its test APKs.
+                            // Disposable test runner only. Export no answers or private signing keys.
+                            var dir = java.nio.file.Path.of(bridgeDir);
+                            if (!java.nio.file.Files.isDirectory(dir))
+                                throw new IllegalStateException("Synthetic bridge directory required");
+                            var fixture = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                            fixture.put("port",port);
+                            fixture.put("deviceUpload",deviceUpload);
+                            fixture.put("xmlSha256",java.util.HexFormat.of().formatHex(
+                                    MessageDigest.getInstance("SHA-256").digest(goodXmlPart.getBytes())));
+                            fixture.put("project",TEST_PROJECT_ID.toString());
+                            fixture.put("work",work.toString());
+                            fixture.put("actor",v2Envelope.scope().mapping().intendedActorId().toString());
+                            fixture.put("source",signedIdentity.sourceSubmissionId().toString());
+                            fixture.put("target",signedIdentity.targetFormVersionId().toString());
+                            fixture.put("sourceInstance",signedIdentity.sourceInstanceId());
+                            fixture.put("instance",newInstance);
+                            fixture.put("sourceXmlSha256",signedIdentity.sourceXmlSha256());
+                            fixture.put("sourceXFormSha256",signedIdentity.sourceXFormSha256());
+                            fixture.put("targetXFormSha256",signedIdentity.targetXFormSha256());
+                            fixture.put("grant",consumptionReceipt.grantId().toString());
+                            fixture.put("recommendation",consumptionReceipt.recommendationId().toString());
+                            fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+                            fixture.set("query",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(query));
+                            java.nio.file.Files.writeString(dir.resolve("fixture.pending"),fixture.toString(),
+                                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                            java.nio.file.Files.move(dir.resolve("fixture.pending"),dir.resolve("fixture.json"),
+                                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            long deadline = System.nanoTime() + java.time.Duration.ofMinutes(45).toNanos();
+                            while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
+                                    System.nanoTime()<deadline) Thread.sleep(500);
+                            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),
+                                    "Connected synthetic completion device did not finish");
+                            assertTrue(syntheticCompletionHttp.verifiedResponseWasDelayed(work),
+                                    "Device must interrupt one independently verified recovery response");
+                        } else {
+                            // Ordinary H2/PostgreSQL qualification continues to use
+                            // a real loopback HTTP timeout after commit.
+                            assertThrows(java.net.http.HttpTimeoutException.class, () ->
+                                    client.send(upload.apply(attemptId,multipart)
+                                            .header("Authorization",authorization)
+                                            .header("X-U06-Synthetic-Delay-Acceptance","once").build(),
+                                            HttpResponse.BodyHandlers.discarding()));
+                        }
                         assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
                                 "Timeout must occur after committed synthetic acceptance");
                         assertEquals("COMPLETED",jdbcTemplate.queryForObject(
@@ -3794,8 +3837,7 @@ class OpenRosaRealHttpIntegrationTest {
                                 .timeout(Duration.ofSeconds(20)).header("Content-Type","application/json")
                                 .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
                         assertEquals(401,client.send(anonymous,HttpResponse.BodyHandlers.ofString()).statusCode());
-                        String bridgeDir = System.getProperty("u06.synthetic.device.bridge");
-                        if (bridgeDir != null && !bridgeDir.isBlank()) {
+                        if (bridgeDir != null && !bridgeDir.isBlank() && !deviceUpload) {
                             // Disposable test runner only. Export no answers or private signing keys.
                             var dir = java.nio.file.Path.of(bridgeDir);
                             if (!java.nio.file.Files.isDirectory(dir))
