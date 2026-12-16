@@ -280,7 +280,24 @@ public class OpenRosaSubmissionService {
             ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
             String expectedDeliveryCommitment, MultiValueMap<String, MultipartFile> parts) throws IOException {
         org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-        if (!explicitAcceptanceRehearsalEnabled || signed == null)
+        var evidence = exerciseExplicitAcceptanceInTransaction(projectId,workId,signed,receipt,attemptId,
+                expectedDeliveryCommitment,parts);
+        return "MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY".equals(evidence.state())
+                ? new ExplicitMappingMobileSignatureEvidenceService.Evidence(evidence.grantId(),
+                    "MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY") : evidence;
+    }
+
+    // Private persistence core. The only production-source caller always
+    // marks its transaction rollback-only. No commit switch or public
+    // committing entry point exists. Disposable tests exercise this core
+    // inside their own isolated transaction using test-only reflection.
+    private ExplicitMappingMobileSignatureEvidenceService.Evidence exerciseExplicitAcceptanceInTransaction(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
+            String expectedDeliveryCommitment, MultiValueMap<String, MultipartFile> parts) throws IOException {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive() ||
+                org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly() ||
+                !explicitAcceptanceRehearsalEnabled || signed == null)
             throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
         var scope = signed.scope().mapping();
         var identity = scope.identity();
@@ -380,7 +397,7 @@ public class OpenRosaSubmissionService {
             recordWorkService.verifyProtectedReplay(projectId,actor,target,attempt.instanceId(),true,
                     workId.toString(),attemptId.toString(),saved.getId(),parts);
             return new ExplicitMappingMobileSignatureEvidenceService.Evidence(identity.grantId(),
-                    "MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY");
+                    "MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY");
         } finally {
             java.util.Arrays.fill(bytes,(byte)0);
         }
