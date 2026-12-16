@@ -3725,6 +3725,31 @@ class OpenRosaRealHttpIntegrationTest {
                             fixture.put("grant",consumptionReceipt.grantId().toString());
                             fixture.put("recommendation",consumptionReceipt.recommendationId().toString());
                             fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+                            // Only synthetic form schema, public verification key and signed metadata.
+                            // Actual source/child XML and answers are never exported.
+                            var mapping = v2Envelope.scope().mapping();
+                            var consentBinding = v2Envelope.scope().consent();
+                            fixture.put("reviewer",signedIdentity.originalReviewerId().toString());
+                            fixture.put("signer",signedIdentity.finalSignerId().toString());
+                            fixture.put("recommendationSha256",signedIdentity.recommendationEvidenceSha256());
+                            fixture.put("signingKeyId",signedIdentity.signingKeyId());
+                            fixture.put("issuedAt",signedIdentity.issuedAt().getEpochSecond());
+                            fixture.put("notBefore",signedIdentity.notBefore().getEpochSecond());
+                            fixture.put("expiresAt",signedIdentity.expiresAt().getEpochSecond());
+                            fixture.put("endorsementSha256",mapping.endorsementSha256());
+                            fixture.put("consentEvidenceSha256",mapping.consentEvidenceSha256());
+                            fixture.put("consentExpiresAt",mapping.consentExpiresAt().getEpochSecond());
+                            fixture.put("subjectReferenceSha256",consentBinding.subjectReferenceSha256());
+                            fixture.put("verificationEvidenceSha256",consentBinding.verificationEvidenceSha256());
+                            fixture.put("verifierReference",consentBinding.verifierReference());
+                            fixture.put("verifiedAt",consentBinding.verifiedAt().getEpochSecond());
+                            fixture.put("verifiedExpiresAt",consentBinding.expiresAt().getEpochSecond());
+                            fixture.put("signature",v2Envelope.signatureBase64Url());
+                            fixture.put("publicKey",Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
+                            fixture.put("targetXForm",jdbcTemplate.queryForObject(
+                                    "SELECT xml_content FROM form_versions WHERE id=?",String.class,signedIdentity.targetFormVersionId()));
+                            fixture.put("deliveryCommitment",deliveryCommitment);
+
                             fixture.set("query",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(query));
                             java.nio.file.Files.writeString(dir.resolve("fixture.pending"),fixture.toString(),
                                     java.nio.file.StandardOpenOption.CREATE_NEW);
