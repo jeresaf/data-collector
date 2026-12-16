@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true"}
+    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true", "odk.custody.explicit-attempt-rehearsal.enabled=true"}
 )
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -3349,6 +3349,39 @@ class OpenRosaRealHttpIntegrationTest {
             assertEquals(0, jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",
                     Integer.class, signedIdentity.sourceSubmissionId()));
+            UUID reservationRequest = UUID.randomUUID();
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                    reserve = () -> mobileSignature.rehearseAttemptReservationV2(
+                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,reservationRequest,
+                            newInstance,deliveryCommitment,parts);
+            var reserved = withMobileAuthentication(authorization,reserve);
+            assertEquals("MOBILE_V2_ATTEMPT_RESERVATION_REHEARSED_ROLLBACK_ONLY",reserved.state());
+            assertFalse(reserved.canSubmit());
+            assertFalse(reserved.canTransfer());
+            assertFalse(reserved.canReadHistoricalAnswers());
+            assertEquals(0,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=? OR client_request_id=?
+                    """,Integer.class,work,reservationRequest));
+            assertEquals(reserved,withMobileAuthentication(authorization,reserve));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,() ->
+                    mobileSignature.rehearseAttemptReservationV2(TEST_PROJECT_ID,work,v2Envelope,
+                            fabricatedReceipt,reservationRequest,newInstance,deliveryCommitment,parts)).state());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,() ->
+                    mobileSignature.rehearseAttemptReservationV2(TEST_PROJECT_ID,work,v2Envelope,
+                            consumptionReceipt,reservationRequest,signedIdentity.sourceInstanceId(),deliveryCommitment,parts)).state());
+            parts.set("xml_submission_file",new org.springframework.mock.web.MockMultipartFile(
+                    "xml_submission_file","submission.xml","text/xml",
+                    goodXml.replace("</data>","<unexpected>synthetic</unexpected></data>")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            try {
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,reserve).state());
+            } finally {
+                parts.set("xml_submission_file",goodXmlPart);
+            }
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?",Integer.class,work));
+            assertEquals("READY",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
             // Each negative case has its own matching persisted wire commitment.
             // Reject the content itself, not just a mismatch with the wire hash.
             for (String invalidXml : List.of(
