@@ -88,6 +88,20 @@ class ExplicitMappingNativeValueProbeTest {
                         envelope, receipt, source, target, xml + " ", loader));
     }
 
+    @Test void finalNativeValuesMustRemainExactAfterLaterMutations() {
+        var nativeForm = FormDefinition.createNew(form("data","renamed","2"), UUID.randomUUID().toString());
+        nativeForm.setValue("/data/renamed", new org.javarosa.core.model.data.StringData("original"));
+        var expected = java.util.Map.<String,Object>of("/data/renamed","original");
+        assertTrue(ExplicitMappingNativeValueProbe.retainsNativeValues(nativeForm,expected));
+        nativeForm.setValue("/data/renamed", new org.javarosa.core.model.data.StringData("changed"));
+        assertFalse(ExplicitMappingNativeValueProbe.retainsNativeValues(nativeForm,expected));
+        assertFalse(ExplicitMappingNativeValueProbe.retainsNativeValues(nativeForm,
+                java.util.Map.of("/data/missing","changed")));
+        assertFalse(ExplicitMappingNativeValueProbe.retainsNativeValues(nativeForm,
+                java.util.Map.of("/wrong/renamed","changed")));
+        assertFalse(ExplicitMappingNativeValueProbe.retainsNativeValues(nativeForm,java.util.Map.of()));
+    }
+
     @Test void amendmentPackageAcceptsUnboundMetadataAndRejectsAlteredContent() throws Exception {
         String source = form("data", "former", "1");
         String baseTarget = form("data", "renamed", "2")
