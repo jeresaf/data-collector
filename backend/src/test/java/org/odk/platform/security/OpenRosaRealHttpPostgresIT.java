@@ -27,6 +27,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
         "odk.protected-amendments.enabled=true",
         "odk.attachment-journal.enabled=true",
         "odk.custody.rotation-rehearsal.enabled=true",
+        "odk.custody.explicit-attempt-rehearsal.enabled=true",
         "app.jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
         "app.storage.local.path=${java.io.tmpdir}/odk-m2-http-postgres-it"
     }
