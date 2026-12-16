@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true", "odk.custody.explicit-attempt-rehearsal.enabled=true"}
+    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true", "odk.custody.explicit-attempt-rehearsal.enabled=true", "odk.custody.explicit-acceptance-rehearsal.enabled=true"}
 )
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -84,6 +84,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
     @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
+    @Autowired private org.odk.platform.service.OpenRosaSubmissionService explicitAcceptance;
     @Autowired private org.odk.platform.service.ExplicitMappingCustodyPossessionLedger custodyPossession;
     @Autowired private org.odk.platform.service.ExplicitMappingTrustActivationRehearsal activationRehearsal;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
@@ -3478,6 +3479,48 @@ class OpenRosaRealHttpIntegrationTest {
                 assertFalse(verifiedProvenance.canSubmit());
                 assertFalse(verifiedProvenance.canTransfer());
                 assertFalse(verifiedProvenance.canReadHistoricalAnswers());
+                String originalXmlBefore = jdbcTemplate.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId());
+                java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                        accept = () -> {
+                    try {
+                        return explicitAcceptance.rehearseExplicitAcceptanceV2(TEST_PROJECT_ID,work,v2Envelope,
+                                consumptionReceipt,attemptId,deliveryCommitment,parts);
+                    } catch (java.io.IOException failed) {
+                        throw new java.io.UncheckedIOException(failed);
+                    }
+                };
+                var acceptance = withMobileAuthentication(authorization,accept);
+                assertEquals("MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY",acceptance.state());
+                assertFalse(acceptance.canSubmit());
+                assertFalse(acceptance.canReadHistoricalAnswers());
+                // A second fresh transaction must see the original READY
+                // work and unchanged bound attempt, not the temporary child.
+                assertEquals(acceptance,withMobileAuthentication(authorization,accept));
+                assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                assertEquals("READY",jdbcTemplate.queryForObject(
+                        "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                assertEquals(1,jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM protected_submission_attempts
+                        WHERE attempt_id=? AND wire_sha256=? AND accepted_submission_id IS NULL
+                        """,Integer.class,attemptId,wire));
+                parts.set("xml_submission_file",new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file","submission.xml","text/xml",
+                        goodXml.replace("</data>","<unexpected>synthetic</unexpected></data>")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization,accept).state());
+                } finally {
+                    parts.set("xml_submission_file",goodXmlPart);
+                }
                 // Even a genuine reserved attempt and byte-exact bound package
                 // cannot turn an inert V2 receipt into submission authority.
                 var boundIntake = HttpRequest.newBuilder(localUri(projectBase + "/submission"))
