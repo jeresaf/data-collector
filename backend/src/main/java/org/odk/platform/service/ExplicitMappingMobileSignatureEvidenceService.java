@@ -290,6 +290,78 @@ public class ExplicitMappingMobileSignatureEvidenceService {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Value("${odk.custody.explicit-attempt-rehearsal.enabled:false}")
+    private boolean attemptRehearsalEnabled;
+
+    /**
+     * Exercise reservation and immutable binding against the actual attempt
+     * registry, under the exact committed V2 receipt and ordered scope locks.
+     * Disposable synthetic qualification only; no attempt ID is returned,
+     * no ordinary-intake veto is relaxed, and all changes roll back.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW,
+            rollbackFor = Exception.class)
+    public Evidence rehearseAttemptReservationV2(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID clientRequestId,
+            String instanceId, String expectedDeliveryCommitment,
+            org.springframework.util.MultiValueMap<String, org.springframework.web.multipart.MultipartFile> files) {
+        org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        if (!attemptRehearsalEnabled || envelope == null) return blocked(null);
+        var scope = envelope.scope().mapping();
+        var identity = scope.identity();
+        mobile.inspect(project, work, scope);
+        if (clientRequestId == null || clientRequestId.equals(new UUID(0,0)) ||
+                instanceId == null || instanceId.equals(identity.sourceInstanceId()) ||
+                expectedDeliveryCommitment == null || !expectedDeliveryCommitment.matches("[0-9a-f]{64}"))
+            return blocked(identity.grantId());
+        try {
+            lockRestrictedDeliveryScope(project, work, envelope);
+            var proof = rehearseRestrictedV2(project, work, envelope, receipt, expectedDeliveryCommitment);
+            if (!"MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY".equals(proof.state()))
+                return blocked(identity.grantId());
+            var forms = jdbc.query("""
+                    SELECT s.form_id FROM submissions s JOIN form_versions v ON v.form_id=s.form_id
+                    WHERE s.id=? AND v.id=?
+                    """,(rs,n)->rs.getObject(1,UUID.class),identity.sourceSubmissionId(),identity.targetFormVersionId());
+            if (forms.size()!=1) return blocked(identity.grantId());
+            UUID form = forms.get(0);
+            if (!Integer.valueOf(0).equals(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts
+                    WHERE work_item_id=? OR (form_id=? AND instance_id=?)
+                    """,Integer.class,work,form,instanceId)) ||
+                    !Integer.valueOf(0).equals(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM submissions WHERE form_id=? AND instance_id=?
+                    """,Integer.class,form,instanceId))) return blocked(identity.grantId());
+            UUID attempt = UUID.randomUUID();
+            var binding = new ProtectedSubmissionCommitment.Binding(project,scope.intendedActorId(),work,
+                    identity.sourceSubmissionId(),identity.targetFormVersionId(),attempt,instanceId,
+                    RecordWorkService.WorkType.AMENDMENT);
+            String wire = ProtectedSubmissionCommitment.fromMultipart(binding,files);
+            if (jdbc.update("""
+                    INSERT INTO protected_submission_attempts
+                    (work_item_id,attempt_id,client_request_id,project_id,actor_id,
+                     source_submission_id,target_form_version_id,form_id,instance_id)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    """,work,attempt,clientRequestId,project,scope.intendedActorId(),
+                    identity.sourceSubmissionId(),identity.targetFormVersionId(),form,instanceId)!=1)
+                return blocked(identity.grantId());
+            if (jdbc.update("""
+                    UPDATE protected_submission_attempts SET wire_sha256=?
+                    WHERE work_item_id=? AND attempt_id=? AND wire_sha256 IS NULL
+                      AND accepted_submission_id IS NULL
+                    """,wire,work,attempt)!=1) return blocked(identity.grantId());
+            // Self invocation shares this transaction, including the temporary
+            // reservation; the provenance gate independently rehashes actual bytes.
+            var bound = rehearseSubmissionV2(project,work,envelope,receipt,attempt,expectedDeliveryCommitment,files);
+            if (!"MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY".equals(bound.state()))
+                return blocked(identity.grantId());
+            return new Evidence(identity.grantId(),"MOBILE_V2_ATTEMPT_RESERVATION_REHEARSED_ROLLBACK_ONLY");
+        } catch (Exception rejected) {
+            return blocked(identity.grantId());
+        }
+    }
+
     private record Attempt(String instanceId, String wireHash) { }
 
     private Evidence inspectEvidence(UUID project, UUID work,
