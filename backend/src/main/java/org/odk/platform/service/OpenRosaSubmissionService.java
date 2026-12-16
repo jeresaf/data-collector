@@ -357,6 +357,24 @@ public class OpenRosaSubmissionService {
                     !java.util.Objects.equals(originalXml,jdbc.queryForObject(
                         "SELECT xml_content FROM submissions WHERE id=?",String.class,original.getId())))
                 throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+            if (jdbc.update("""
+                    INSERT INTO typed_mapping_v2_completion_evidence
+                    (receipt_id,request_id,recommendation_id,grant_id,attempt_id,work_item_id,
+                     child_submission_id,wire_sha256)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,receipt.receiptId(),receipt.requestId(),receipt.recommendationId(),
+                    receipt.grantId(),attemptId,workId,saved.getId(),attempt.wireHash())!=1)
+                throw new IllegalStateException("Explicit completion evidence unavailable");
+            var recovered = recoverExplicitCompletionInTransaction(projectId,workId,signed,receipt,attemptId);
+            if (!"MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(recovered.state()) ||
+                    recovered.canSubmit() || recovered.canReadHistoricalAnswers())
+                throw new IllegalStateException("Explicit completion evidence unavailable");
+            // A fabricated receipt must not recover the temporary completion.
+            var wrongReceipt = new ExplicitMappingConsumptionService.Receipt(UUID.randomUUID(),
+                    receipt.grantId(),receipt.recommendationId(),receipt.requestId());
+            if (!"BLOCKED_EXPLICIT_COMPLETION_EVIDENCE".equals(
+                    recoverExplicitCompletionInTransaction(projectId,workId,signed,wrongReceipt,attemptId).state()))
+                throw new IllegalStateException("Explicit completion evidence unavailable");
             // Exercise exact replay acknowledgement against the persisted
             // temporary child and immutable link; never execute a second write.
             recordWorkService.verifyProtectedReplay(projectId,actor,target,attempt.instanceId(),true,
@@ -367,6 +385,79 @@ public class OpenRosaSubmissionService {
             java.util.Arrays.fill(bytes,(byte)0);
         }
     }
+
+    /**
+     * Standalone fresh-snapshot recovery of completed evidence, not a fresh
+     * grant or resend authorization. Completion records historical acceptance;
+     * it must not require READY work or a still-unexpired original grant.
+     * No HTTP route, answer, child identifier or wire hash is returned.
+     */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public ExplicitMappingMobileSignatureEvidenceService.Evidence recoverExplicitCompletionV2(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId) {
+        return recoverExplicitCompletionInTransaction(projectId,workId,signed,receipt,attemptId);
+    }
+
+    private ExplicitMappingMobileSignatureEvidenceService.Evidence recoverExplicitCompletionInTransaction(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId) {
+        var blocked = new ExplicitMappingMobileSignatureEvidenceService.Evidence(null,
+                "BLOCKED_EXPLICIT_COMPLETION_EVIDENCE");
+        if (!explicitAcceptanceRehearsalEnabled || signed==null || receipt==null || attemptId==null)
+            return blocked;
+        var scope = signed.scope().mapping();
+        var identity = scope.identity();
+        AppUser actor = currentAppUser().orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"App User required"));
+        if (!actor.getId().equals(scope.intendedActorId()) || !projectId.equals(identity.projectId()) ||
+                !workId.equals(identity.workId()) || !identity.grantId().equals(receipt.grantId()) ||
+                !identity.recommendationId().equals(receipt.recommendationId()))
+            return blocked;
+        var rows = jdbc.query("""
+                SELECT e.child_submission_id,e.wire_sha256
+                FROM typed_mapping_v2_completion_evidence e
+                JOIN typed_mapping_consent_bound_consumptions c
+                  ON c.receipt_id=e.receipt_id AND c.request_id=e.request_id
+                 AND c.grant_id=e.grant_id AND c.recommendation_id=e.recommendation_id
+                JOIN typed_mapping_consent_bound_registry r
+                  ON r.grant_id=e.grant_id AND r.recommendation_id=e.recommendation_id
+                JOIN protected_submission_attempts a
+                  ON a.attempt_id=e.attempt_id AND a.work_item_id=e.work_item_id
+                 AND a.accepted_submission_id=e.child_submission_id AND a.wire_sha256=e.wire_sha256
+                WHERE e.receipt_id=? AND e.request_id=? AND e.grant_id=? AND e.recommendation_id=?
+                  AND e.attempt_id=? AND e.work_item_id=?
+                  AND r.project_id=? AND r.work_item_id=e.work_item_id AND r.intended_actor_id=?
+                  AND a.project_id=r.project_id AND a.actor_id=r.intended_actor_id
+                  AND a.source_submission_id=? AND a.target_form_version_id=?
+                  AND r.canonical_envelope_sha256=? AND r.signature_sha256=?
+                """,(rs,n)->new CompletionRow(rs.getObject(1,UUID.class),rs.getString(2)),
+                receipt.receiptId(),receipt.requestId(),receipt.grantId(),receipt.recommendationId(),
+                attemptId,workId,projectId,actor.getId(),identity.sourceSubmissionId(),identity.targetFormVersionId(),
+                completionDigest(ExplicitMappingConsentBoundEnvelope.canonicalBytes(signed.scope())),
+                completionDigest(java.util.Base64.getUrlDecoder().decode(signed.signatureBase64Url())));
+        if (rows.size()!=1) return blocked;
+        // Reuse the owner/assignment and exact persisted completion byte oracle.
+        // It takes form/source/work locks; no writes or fresh grant checks.
+        var status = recordWorkService.protectedAttemptStatus(projectId,workId,attemptId);
+        var row = rows.get(0);
+        if (status.state()!=RecordWorkService.AttemptState.COMPLETED_VERIFIED ||
+                status.completion()==null || !row.child().equals(status.completion().submissionId()) ||
+                !row.wire().equals(status.attempt().wireSha256()))
+            return blocked;
+        return new ExplicitMappingMobileSignatureEvidenceService.Evidence(identity.grantId(),
+                "MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY");
+    }
+
+    private static String completionDigest(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+    private record CompletionRow(UUID child,String wire) { }
 
     private record BoundPackage(String instanceId,String wireHash) { }
 
