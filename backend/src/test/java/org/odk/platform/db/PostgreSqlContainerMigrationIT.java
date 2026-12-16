@@ -132,7 +132,12 @@ class PostgreSqlContainerMigrationIT {
                 SELECT COUNT(*) FROM information_schema.table_constraints
                 WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
                   AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY','UNIQUE')
-                """, Integer.class)).isEqualTo(3);
+                """, Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                  AND constraint_type='UNIQUE' AND constraint_name='uq_custody_attestation_request_digest'
+                """, Integer.class)).isEqualTo(1);
     }
 
     @Test
