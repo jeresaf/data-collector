@@ -3490,6 +3490,11 @@ class OpenRosaRealHttpIntegrationTest {
                         throw new java.io.UncheckedIOException(failed);
                     }
                 };
+                java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                        recoverCompletion = () -> explicitAcceptance.recoverExplicitCompletionV2(
+                                TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId);
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,recoverCompletion).state());
                 var acceptance = withMobileAuthentication(authorization,accept);
                 assertEquals("MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY",acceptance.state());
                 assertFalse(acceptance.canSubmit());
@@ -3497,6 +3502,16 @@ class OpenRosaRealHttpIntegrationTest {
                 // A second fresh transaction must see the original READY
                 // work and unchanged bound attempt, not the temporary child.
                 assertEquals(acceptance,withMobileAuthentication(authorization,accept));
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,recoverCompletion).state());
+                assertEquals(0,jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                        WHERE receipt_id=? OR attempt_id=? OR work_item_id=?
+                        """,Integer.class,consumptionReceipt.receiptId(),attemptId,work));
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,() ->
+                                explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,
+                                        v2Envelope,fabricatedReceipt,attemptId)).state());
                 assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
                         "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
                 assertEquals(0,jdbcTemplate.queryForObject(
