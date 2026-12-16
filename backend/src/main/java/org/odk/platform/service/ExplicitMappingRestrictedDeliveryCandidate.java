@@ -62,6 +62,20 @@ final class ExplicitMappingRestrictedDeliveryCandidate {
     // projection, signature verification, or authorization decision.
     static String commitment(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt, Map<String, String> answers) {
+        byte[] frame = wireFrame(envelope, receipt, answers);
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(frame));
+        } catch (Exception failure) {
+            throw rejected();
+        } finally {
+            java.util.Arrays.fill(frame, (byte) 0);
+        }
+    }
+
+    // Internal synthetic wire contract only. Do not expose these clear bytes
+    // without a separately qualified operational authorization boundary.
+    static byte[] wireFrame(ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, Map<String, String> answers) {
         try {
             var scope = envelope.scope().mapping();
             var identity = scope.identity();
@@ -93,8 +107,8 @@ final class ExplicitMappingRestrictedDeliveryCandidate {
                     frame(out, value.getBytes(StandardCharsets.UTF_8));
                 }
             }
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(bytes.toByteArray()));
+            if (bytes.size() > 2_097_152) throw rejected();
+            return bytes.toByteArray();
         } catch (Exception failure) {
             throw rejected();
         }
