@@ -89,6 +89,7 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private SyntheticCompletionController syntheticCompletionHttp;
 
     // Test classpath only: no production route or configuration switch.
+    @org.springframework.boot.test.context.TestComponent
     @org.springframework.web.bind.annotation.RestController
     static class SyntheticCompletionController {
         record Fixture(UUID project, UUID work,
@@ -3671,11 +3672,11 @@ class OpenRosaRealHttpIntegrationTest {
                         var httpResult = client.send(httpRecovery,HttpResponse.BodyHandlers.ofString());
                         assertEquals(200,httpResult.statusCode(),httpResult.body());
                         assertTrue(httpResult.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
-                        var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(httpResult.body());
-                        assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",body.get("state").asText());
-                        assertEquals(3,body.size());
-                        assertFalse(body.get("canSubmit").asBoolean());
-                        assertFalse(body.get("canReadHistoricalAnswers").asBoolean());
+                        var httpBody = new com.fasterxml.jackson.databind.ObjectMapper().readTree(httpResult.body());
+                        assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",httpBody.get("state").asText());
+                        assertEquals(3,httpBody.size());
+                        assertFalse(httpBody.get("canSubmit").asBoolean());
+                        assertFalse(httpBody.get("canReadHistoricalAnswers").asBoolean());
                         assertEquals(httpResult.body(),client.send(httpRecovery,HttpResponse.BodyHandlers.ofString()).body());
                         var wrong = HttpRequest.newBuilder(localUri(completionUrl))
                                 .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
