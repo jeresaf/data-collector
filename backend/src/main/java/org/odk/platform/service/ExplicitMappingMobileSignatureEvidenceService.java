@@ -205,6 +205,18 @@ public class ExplicitMappingMobileSignatureEvidenceService {
             ExplicitMappingConsentBoundEnvelope.Envelope envelope,
             ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId, String expectedDeliveryCommitment,
             org.springframework.util.MultiValueMap<String, org.springframework.web.multipart.MultipartFile> files) {
+        return rehearseSubmissionInTransaction(project,work,envelope,receipt,attemptId,expectedDeliveryCommitment,files);
+    }
+
+    // Package-private: callers must share the enclosing write transaction,
+    // not suspend it while holding the ordered scope locks.
+    Evidence rehearseSubmissionInTransaction(UUID project, UUID work,
+            ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId, String expectedDeliveryCommitment,
+            org.springframework.util.MultiValueMap<String, org.springframework.web.multipart.MultipartFile> files) {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive() ||
+                org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly())
+            throw new IllegalStateException("Write transaction required");
         // Missing commitments must not fall back to the general rehearsal.
         if (expectedDeliveryCommitment == null || !expectedDeliveryCommitment.matches("[0-9a-f]{64}")) {
             if (envelope != null) mobile.inspect(project, work, envelope.scope().mapping());
