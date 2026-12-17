@@ -102,6 +102,8 @@ class OpenRosaRealHttpIntegrationTest {
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
         private final java.util.Set<UUID> delayedAcceptanceResponses =
                 java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<UUID> awaitingInterruptedIngress =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
         @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
         @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
 
@@ -124,6 +126,7 @@ class OpenRosaRealHttpIntegrationTest {
                     "canSubmit",false,"canReadHistoricalAnswers",false);
             var parts = request.getMultiFileMap();
             if (fixture==null || !fixture.project().equals(project) ||
+                    awaitingInterruptedIngress.contains(work) ||
                     !fixture.attempt().equals(attempt) || !fixture.receipt().receiptId().equals(receipt) ||
                     !request.getParameterMap().isEmpty() ||
                     parts.size()!=1 || parts.get("xml_submission_file")==null ||
@@ -170,10 +173,19 @@ class OpenRosaRealHttpIntegrationTest {
                 throw new IllegalStateException("Duplicate synthetic fixture");
         }
         boolean acceptanceResponseWasDelayed(UUID work) { return delayedAcceptanceResponses.contains(work); }
+        void armInterruptedIngress(UUID work) {
+            if (!fixtures.containsKey(work) || !awaitingInterruptedIngress.add(work))
+                throw new IllegalStateException("Synthetic ingress barrier could not be armed");
+        }
+        void releaseInterruptedIngress(UUID work) {
+            if (!awaitingInterruptedIngress.remove(work))
+                throw new IllegalStateException("Synthetic ingress barrier was not armed");
+        }
         void remove(UUID work) {
             fixtures.remove(work);
             delayedVerifiedResponses.remove(work);
             delayedAcceptanceResponses.remove(work);
+            awaitingInterruptedIngress.remove(work);
         }
         @org.springframework.web.bind.annotation.PostMapping(
                 "/v1/projects/{project}/u06-synthetic-completion/{work}")
@@ -3749,11 +3761,41 @@ class OpenRosaRealHttpIntegrationTest {
                                 "synthetic edited answer","different synthetic answer"))
                                 .header("Authorization",authorization).build(),
                                 HttpResponse.BodyHandlers.discarding()).statusCode());
-                        assertEquals("READY",jdbcTemplate.queryForObject(
-                                "SELECT state FROM record_work_items WHERE id=?",String.class,work));
-                        assertEquals(0,jdbcTemplate.queryForObject(
-                                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
-                                Integer.class,work));
+                        // Read the durable, exact-bound state independently of the
+                        // HTTP response. Run this before publication and again
+                        // after the device's interrupted request, before retry.
+                        Runnable verifyPending = () -> {
+                            assertEquals("READY",jdbcTemplate.queryForObject(
+                                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                            assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                                    "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                            assertEquals(0,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                                    WHERE receipt_id=? OR attempt_id=? OR work_item_id=?
+                                    """,Integer.class,consumptionReceipt.receiptId(),attemptId,work));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?
+                                    """,Integer.class,work));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM protected_submission_attempts
+                                    WHERE work_item_id=? AND attempt_id=? AND wire_sha256=? AND instance_id=?
+                                      AND accepted_submission_id IS NULL
+                                    """,Integer.class,work,attemptId,wire,newInstance));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM typed_mapping_consumption_claims
+                                    WHERE receipt_id=? AND request_id=? AND recommendation_id=? AND grant_id=?
+                                    """,Integer.class,consumptionReceipt.receiptId(),consumptionReceipt.requestId(),
+                                    consumptionReceipt.recommendationId(),consumptionReceipt.grantId()));
+                            assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                                    withMobileAuthentication(authorization,recoverCompletion).state());
+                        };
+                        verifyPending.run();
                         String bridgeDir = System.getProperty("u06.synthetic.device.bridge");
                         boolean deviceUpload = Boolean.getBoolean("u06.synthetic.device.upload");
                         if (deviceUpload) {
@@ -3768,6 +3810,7 @@ class OpenRosaRealHttpIntegrationTest {
                             var fixture = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
                             fixture.put("port",port);
                             fixture.put("deviceUpload",deviceUpload);
+                            fixture.put("requiresInterruptedIngress",true);
                             fixture.put("xmlSha256",java.util.HexFormat.of().formatHex(
                                     MessageDigest.getInstance("SHA-256").digest(goodXmlPart.getBytes())));
                             fixture.put("project",TEST_PROJECT_ID.toString());
@@ -3784,11 +3827,31 @@ class OpenRosaRealHttpIntegrationTest {
                             fixture.put("recommendation",consumptionReceipt.recommendationId().toString());
                             fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
                             fixture.set("query",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(query));
+                            syntheticCompletionHttp.armInterruptedIngress(work);
                             java.nio.file.Files.writeString(dir.resolve("fixture.pending"),fixture.toString(),
                                     java.nio.file.StandardOpenOption.CREATE_NEW);
                             java.nio.file.Files.move(dir.resolve("fixture.pending"),dir.resolve("fixture.json"),
                                     java.nio.file.StandardCopyOption.ATOMIC_MOVE);
                             long deadline = System.nanoTime() + java.time.Duration.ofMinutes(45).toNanos();
+                            // The runner must first observe a genuine truncated
+                            // TLS request at the disposable ingress. It then
+                            // signals this JVM, which checks the independent
+                            // database oracle before allowing the next process
+                            // to retry the same reserved package. No grant is
+                            // renewed and no signing lifetime is extended.
+                            while (!java.nio.file.Files.isRegularFile(dir.resolve("ingress.interrupted")) &&
+                                    System.nanoTime()<deadline) Thread.sleep(200);
+                            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("ingress.interrupted")),
+                                    "Device must interrupt one incomplete explicit amendment request");
+                            assertFalse(java.nio.file.Files.exists(dir.resolve("device.passed")));
+                            verifyPending.run();
+                            assertFalse(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
+                                    "Incomplete ingress must not trigger committed acceptance");
+                            syntheticCompletionHttp.releaseInterruptedIngress(work);
+                            java.nio.file.Files.writeString(dir.resolve("retry.pending"),"READY_UNCHANGED\n",
+                                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                            java.nio.file.Files.move(dir.resolve("retry.pending"),dir.resolve("retry.approved"),
+                                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
                             while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
                                     System.nanoTime()<deadline) Thread.sleep(500);
                             assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),
@@ -3796,8 +3859,16 @@ class OpenRosaRealHttpIntegrationTest {
                             assertTrue(syntheticCompletionHttp.verifiedResponseWasDelayed(work),
                                     "Device must interrupt one independently verified recovery response");
                         } else {
-                            // Ordinary H2/PostgreSQL qualification continues to use
-                            // a real loopback HTTP timeout after commit.
+                            // Exercise the same test-only barrier and pending oracle
+                            // in ordinary H2/PostgreSQL CI, without a device bridge.
+                            syntheticCompletionHttp.armInterruptedIngress(work);
+                            assertEquals(409,client.send(upload.apply(attemptId,multipart)
+                                    .header("Authorization",authorization).build(),
+                                    HttpResponse.BodyHandlers.discarding()).statusCode());
+                            verifyPending.run();
+                            syntheticCompletionHttp.releaseInterruptedIngress(work);
+                            // Ordinary qualification still uses a real loopback
+                            // HTTP timeout after committed acceptance.
                             assertThrows(java.net.http.HttpTimeoutException.class, () ->
                                     client.send(upload.apply(attemptId,multipart)
                                             .header("Authorization",authorization)
