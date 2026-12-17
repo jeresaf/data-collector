@@ -2569,6 +2569,7 @@ class OpenRosaRealHttpIntegrationTest {
         var dir = java.nio.file.Path.of(java.util.Objects.requireNonNull(
                 System.getProperty("u06.synthetic.device.bridge")));
         assertTrue(java.nio.file.Files.isDirectory(dir));
+        System.out.println("U06_NATIVE_BACKEND_PHASE START");
         var mapping = envelope.scope().mapping();
         var identity = mapping.identity();
         UUID work = identity.workId();
@@ -2590,9 +2591,9 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(identity.sourceXFormSha256(), nativeFixtureSha(sourceXForm.getBytes(StandardCharsets.UTF_8)));
         assertEquals(identity.targetXFormSha256(), nativeFixtureSha(targetXForm.getBytes(StandardCharsets.UTF_8)));
         assertEquals(1,mapping.manifest().rules().size());
-        assertEquals("/data/name",mapping.manifest().rules().getFirst().sourcePath());
-        assertEquals("/data/name",mapping.manifest().rules().getFirst().targetPath());
-        assertEquals("TEXT",mapping.manifest().rules().getFirst().type().name());
+        assertEquals("/data/name",mapping.manifest().rules().get(0).sourcePath());
+        assertEquals("/data/name",mapping.manifest().rules().get(0).targetPath());
+        assertEquals("TEXT",mapping.manifest().rules().get(0).type().name());
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var fixture = mapper.createObjectNode();
         fixture.put("mode","NATIVE_XML_ONLY");
@@ -2643,6 +2644,7 @@ class OpenRosaRealHttpIntegrationTest {
         assertFalse(fixture.toString().contains("NONDISCLOSABLE TEST ANSWER"));
         assertFalse(fixture.toString().contains("synthetic edited answer"));
         nativeBridgePublish(dir,"fixture.json",fixture.toString());
+        System.out.println("U06_NATIVE_BACKEND_PHASE FIXTURE_READY");
         // A device stage uses the genuine vault to choose its reserved instance
         // and computes byte inventory. Do not receive XML or trust a proposed
         // wire hash: independently frame all signed identity and inventory fields.
@@ -2676,6 +2678,7 @@ class OpenRosaRealHttpIntegrationTest {
         }
         String wire = java.util.HexFormat.of().formatHex(hash.digest());
         assertEquals(wire,proposal.get("wireSha256").asText());
+        System.out.println("U06_NATIVE_BACKEND_PHASE PROPOSAL_VERIFIED");
         assertTrue(java.time.Instant.now().isBefore(identity.expiresAt()),"Native grant expired before binding");
         assertEquals("MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY",
                 withMobileAuthentication(authorization, () ->
@@ -2728,11 +2731,13 @@ class OpenRosaRealHttpIntegrationTest {
             approval.put("xmlSha256",digest);
             approval.set("query",mapper.valueToTree(query));
             nativeBridgePublish(dir,"approval.json",approval.toString());
+            System.out.println("U06_NATIVE_BACKEND_PHASE BOUND");
             // Grant lifetime is unchanged. The historical completion check may
             // finish after expiry, but the actual acceptance still uses live vetoes.
             while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
                     System.nanoTime()<deadline) Thread.sleep(100);
             assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),"Native device recovery missing");
+            System.out.println("U06_NATIVE_BACKEND_PHASE DEVICE_RECOVERED");
             assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work));
             assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",
                     withMobileAuthentication(authorization,() -> explicitAcceptance.recoverExplicitCompletionV2(
@@ -3698,8 +3703,17 @@ class OpenRosaRealHttpIntegrationTest {
             // existing hand-crafted XML acceptance and all its regressions stay unchanged.
             if (Boolean.getBoolean("u06.synthetic.device.native")) {
                 assertTrue(committedQualification && Boolean.getBoolean("u06.synthetic.device.upload"));
-                exerciseNativeExplicitDeviceBridge(v2Envelope, consumptionReceipt, keyPair.getPublic(),
-                        attemptId, deliveryCommitment);
+                try {
+                    exerciseNativeExplicitDeviceBridge(v2Envelope, consumptionReceipt, keyPair.getPublic(),
+                            attemptId, deliveryCommitment);
+                } catch (Exception | AssertionError failure) {
+                    int line = java.util.Arrays.stream(failure.getStackTrace())
+                            .filter(frame -> frame.getClassName().equals(OpenRosaRealHttpIntegrationTest.class.getName()))
+                            .findFirst().map(StackTraceElement::getLineNumber).orElse(-1);
+                    // Fixed diagnostic only; never emit fixture credentials, XML or answer values.
+                    System.out.println("U06_NATIVE_BACKEND_FAILURE kind="+failure.getClass().getSimpleName()+" line="+line);
+                    throw failure;
+                }
                 return;
             }
             java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
