@@ -2559,6 +2559,224 @@ class OpenRosaRealHttpIntegrationTest {
         exerciseExplicitConsumption(mobileWins,withdrawalWins,keyRevocationWins,false);
     }
 
+    /** Test-only native-device handshake. Only synthetic metadata/digests
+     * cross the runner bridge. The actual package reaches the backend solely
+     * through the authenticated exact multipart acceptance endpoint. */
+    private void exerciseNativeExplicitDeviceBridge(
+            org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            org.odk.platform.service.ExplicitMappingConsumptionService.Receipt receipt,
+            java.security.PublicKey publicKey, UUID attemptId, String deliveryCommitment) throws Exception {
+        var dir = java.nio.file.Path.of(java.util.Objects.requireNonNull(
+                System.getProperty("u06.synthetic.device.bridge")));
+        assertTrue(java.nio.file.Files.isDirectory(dir));
+        var mapping = envelope.scope().mapping();
+        var identity = mapping.identity();
+        UUID work = identity.workId();
+        assertEquals(TEST_PROJECT_ID, identity.projectId());
+        assertEquals("synthetic-test-only", envelope.scope().consent().verifierReference());
+        assertEquals("MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID,work,envelope,receipt)).state());
+        String sourceXForm = jdbcTemplate.queryForObject("""
+                SELECT fv.xml_content FROM form_versions fv JOIN submissions s
+                ON s.form_version_id=fv.id WHERE s.id=?
+                """, String.class, identity.sourceSubmissionId());
+        String targetXForm = jdbcTemplate.queryForObject(
+                "SELECT xml_content FROM form_versions WHERE id=?",String.class,identity.targetFormVersionId());
+        String original = jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                String.class, identity.sourceSubmissionId());
+        assertEquals(m3Xml("1",identity.sourceInstanceId(),null,"M3D4B2B NONDISCLOSABLE TEST ANSWER"),original);
+        assertEquals(identity.sourceXmlSha256(), nativeFixtureSha(original.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(identity.sourceXFormSha256(), nativeFixtureSha(sourceXForm.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(identity.targetXFormSha256(), nativeFixtureSha(targetXForm.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(1,mapping.manifest().rules().size());
+        assertEquals("/data/name",mapping.manifest().rules().getFirst().sourcePath());
+        assertEquals("/data/name",mapping.manifest().rules().getFirst().targetPath());
+        assertEquals("TEXT",mapping.manifest().rules().getFirst().type().name());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fixture = mapper.createObjectNode();
+        fixture.put("mode","NATIVE_XML_ONLY");
+        fixture.put("port",port);
+        fixture.put("project",TEST_PROJECT_ID.toString());
+        fixture.put("work",work.toString());
+        fixture.put("source",identity.sourceSubmissionId().toString());
+        fixture.put("target",identity.targetFormVersionId().toString());
+        fixture.put("sourceInstance",identity.sourceInstanceId());
+        fixture.put("sourceXmlSha256",identity.sourceXmlSha256());
+        fixture.put("sourceXFormSha256",identity.sourceXFormSha256());
+        fixture.put("targetXFormSha256",identity.targetXFormSha256());
+        fixture.put("sourceXForm",sourceXForm);
+        fixture.put("targetXForm",targetXForm);
+        fixture.put("formId",TEST_FORM_XMLNS);
+        fixture.put("targetVersion","2");
+        fixture.put("actor",mapping.intendedActorId().toString());
+        fixture.put("grant",identity.grantId().toString());
+        fixture.put("recommendation",identity.recommendationId().toString());
+        fixture.put("reviewer",identity.originalReviewerId().toString());
+        fixture.put("signer",identity.finalSignerId().toString());
+        fixture.put("recommendationSha256",identity.recommendationEvidenceSha256());
+        fixture.put("signingKeyId",identity.signingKeyId());
+        fixture.put("issuedAt",identity.issuedAt().getEpochSecond());
+        fixture.put("notBefore",identity.notBefore().getEpochSecond());
+        fixture.put("expiresAt",identity.expiresAt().getEpochSecond());
+        fixture.put("endorsementSha256",mapping.endorsementSha256());
+        fixture.put("consentEvidenceSha256",mapping.consentEvidenceSha256());
+        fixture.put("consentExpiresAt",mapping.consentExpiresAt().getEpochSecond());
+        var consent = envelope.scope().consent();
+        fixture.put("subjectReferenceSha256",consent.subjectReferenceSha256());
+        fixture.put("verificationEvidenceSha256",consent.verificationEvidenceSha256());
+        fixture.put("verifierReference",consent.verifierReference());
+        fixture.put("consentVerifiedAt",consent.verifiedAt().getEpochSecond());
+        fixture.put("consentBindingExpiresAt",consent.expiresAt().getEpochSecond());
+        fixture.put("signature",envelope.signatureBase64Url());
+        fixture.put("publicKey",Base64.getEncoder().encodeToString(publicKey.getEncoded()));
+        String envelopeSha = nativeFixtureSha(
+                org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(envelope.scope()));
+        String signatureSha = nativeFixtureSha(Base64.getUrlDecoder().decode(envelope.signatureBase64Url()));
+        fixture.put("envelopeSha256",envelopeSha);
+        fixture.put("signatureSha256",signatureSha);
+        fixture.put("receiptId",receipt.receiptId().toString());
+        fixture.put("requestId",receipt.requestId().toString());
+        fixture.put("attemptId",attemptId.toString());
+        fixture.put("deliveryCommitment",deliveryCommitment);
+        fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+        assertFalse(fixture.toString().contains("NONDISCLOSABLE TEST ANSWER"));
+        assertFalse(fixture.toString().contains("synthetic edited answer"));
+        nativeBridgePublish(dir,"fixture.json",fixture.toString());
+        // A device stage uses the genuine vault to choose its reserved instance
+        // and computes byte inventory. Do not receive XML or trust a proposed
+        // wire hash: independently frame all signed identity and inventory fields.
+        var proposalPath = dir.resolve("proposal.json");
+        long deadline = System.nanoTime()+Duration.ofMinutes(3).toNanos();
+        while (!java.nio.file.Files.isRegularFile(proposalPath) && System.nanoTime()<deadline) Thread.sleep(100);
+        assertTrue(java.nio.file.Files.isRegularFile(proposalPath),"Native device proposal missing");
+        assertTrue(java.nio.file.Files.size(proposalPath)<=4096);
+        var proposal = mapper.readTree(java.nio.file.Files.readString(proposalPath));
+        var keys = new java.util.HashSet<String>();
+        proposal.fieldNames().forEachRemaining(keys::add);
+        assertEquals(java.util.Set.of("instanceId","attemptId","revision","xmlBytes","xmlSha256","wireSha256"),keys);
+        assertEquals(attemptId.toString(),proposal.get("attemptId").asText());
+        String newInstance = proposal.get("instanceId").asText();
+        assertTrue(newInstance.startsWith("uuid:"));
+        assertEquals(newInstance,"uuid:"+UUID.fromString(newInstance.substring(5)));
+        assertNotEquals(identity.sourceInstanceId(),newInstance);
+        assertTrue(proposal.get("revision").asText().matches("[0-9a-f]{64}"));
+        assertTrue(proposal.get("xmlBytes").isIntegralNumber());
+        int bytes = proposal.get("xmlBytes").asInt();
+        String digest = proposal.get("xmlSha256").asText();
+        assertTrue(bytes>0 && bytes<=2_099_970 && digest.matches("[0-9a-f]{64}"));
+        var hash = MessageDigest.getInstance("SHA-256");
+        for (String field : List.of("DC_PROTECTED_WIRE_V1",TEST_PROJECT_ID.toString(),
+                mapping.intendedActorId().toString(),work.toString(),identity.sourceSubmissionId().toString(),
+                identity.targetFormVersionId().toString(),attemptId.toString(),newInstance,"AMENDMENT",
+                Integer.toString(bytes),digest,"0")) {
+            byte[] encoded = field.getBytes(StandardCharsets.UTF_8);
+            hash.update(java.nio.ByteBuffer.allocate(4).putInt(encoded.length).array());
+            hash.update(encoded);
+        }
+        String wire = java.util.HexFormat.of().formatHex(hash.digest());
+        assertEquals(wire,proposal.get("wireSha256").asText());
+        assertTrue(java.time.Instant.now().isBefore(identity.expiresAt()),"Native grant expired before binding");
+        assertEquals("MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID,work,envelope,receipt)).state());
+        UUID formId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                UUID.class,identity.sourceSubmissionId());
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?",Integer.class,work));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+        // Exactly the existing disposable acceptance fixture's persisted
+        // attempt setup, with the native inventory instead of handcrafted XML.
+        assertEquals(1,jdbcTemplate.update("""
+                INSERT INTO protected_submission_attempts
+                (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                 source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """,work,attemptId,UUID.randomUUID(),TEST_PROJECT_ID,mapping.intendedActorId(),
+                identity.sourceSubmissionId(),identity.targetFormVersionId(),formId,newInstance,wire));
+        var query = java.util.Map.of("receiptId",receipt.receiptId().toString(),
+                "requestId",receipt.requestId().toString(),"attemptId",attemptId.toString(),"wireSha256",wire,
+                "envelopeSha256",envelopeSha,"signatureSha256",signatureSha);
+        syntheticCompletionHttp.register(new SyntheticCompletionController.Fixture(
+                TEST_PROJECT_ID,work,envelope,receipt,attemptId,deliveryCommitment,query));
+        try {
+            assertEquals("READY",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts
+                    WHERE work_item_id=? AND attempt_id=? AND wire_sha256=? AND instance_id=?
+                    AND accepted_submission_id IS NULL
+                    """,Integer.class,work,attemptId,wire,newInstance));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,identity.sourceSubmissionId()));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",Integer.class,work));
+            assertEquals(original,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                    String.class,identity.sourceSubmissionId()));
+            assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                    explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,envelope,receipt,attemptId)).state());
+            var approval = mapper.createObjectNode();
+            approval.put("state","READY_BOUND_NATIVE_FIXTURE");
+            approval.put("project",TEST_PROJECT_ID.toString());
+            approval.put("work",work.toString());
+            approval.put("instanceId",newInstance);
+            approval.put("revision",proposal.get("revision").asText());
+            approval.put("xmlBytes",bytes);
+            approval.put("xmlSha256",digest);
+            approval.set("query",mapper.valueToTree(query));
+            nativeBridgePublish(dir,"approval.json",approval.toString());
+            // Grant lifetime is unchanged. The historical completion check may
+            // finish after expiry, but the actual acceptance still uses live vetoes.
+            while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
+                    System.nanoTime()<deadline) Thread.sleep(100);
+            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),"Native device recovery missing");
+            assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work));
+            assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization,() -> explicitAcceptance.recoverExplicitCompletionV2(
+                            TEST_PROJECT_ID,work,envelope,receipt,attemptId)).state());
+            assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+            String stored = jdbcTemplate.queryForObject(
+                    "SELECT xml_content FROM submissions WHERE instance_id=? AND form_version_id=?",
+                    String.class,newInstance,identity.targetFormVersionId());
+            byte[] storedBytes = stored.getBytes(StandardCharsets.UTF_8);
+            assertEquals(bytes,storedBytes.length);
+            assertEquals(digest,nativeFixtureSha(storedBytes));
+            assertTrue(stored.contains("<name>synthetic edited answer</name>"));
+            assertFalse(stored.contains("NONDISCLOSABLE TEST ANSWER"));
+            assertEquals(original,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                    String.class,identity.sourceSubmissionId()));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,identity.sourceSubmissionId()));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                    WHERE work_item_id=? AND receipt_id=? AND attempt_id=? AND wire_sha256=?
+                    """,Integer.class,work,receipt.receiptId(),attemptId,wire));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?
+                    AND attempt_id=? AND wire_sha256=? AND accepted_submission_id IS NOT NULL
+                    """,Integer.class,work,attemptId,wire));
+            System.out.println("U06_NATIVE_POSTGRES_EXACT_PACKAGE_COMPLETION_PASS");
+        } finally { syntheticCompletionHttp.remove(work); }
+    }
+
+    private static String nativeFixtureSha(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static void nativeBridgePublish(java.nio.file.Path dir,String name,String content) throws Exception {
+        var pending = dir.resolve(name+".pending");
+        java.nio.file.Files.writeString(pending,content,java.nio.file.StandardOpenOption.CREATE_NEW);
+        java.nio.file.Files.move(pending,dir.resolve(name),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
     private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
                                              boolean keyRevocationWins, boolean committedQualification) throws Exception {
         var f = m3d4b2bFixture();
@@ -3476,6 +3694,14 @@ class OpenRosaRealHttpIntegrationTest {
             }
             String deliveryCommitment = java.util.HexFormat.of().formatHex(
                     java.security.MessageDigest.getInstance("SHA-256").digest(deliveryBytes.toByteArray()));
+            // The native device bridge is a separate disposable JVM/run; the
+            // existing hand-crafted XML acceptance and all its regressions stay unchanged.
+            if (Boolean.getBoolean("u06.synthetic.device.native")) {
+                assertTrue(committedQualification && Boolean.getBoolean("u06.synthetic.device.upload"));
+                exerciseNativeExplicitDeviceBridge(v2Envelope, consumptionReceipt, keyPair.getPublic(),
+                        attemptId, deliveryCommitment);
+                return;
+            }
             java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
                     provenance = () -> mobileSignature.rehearseSubmissionV2(
                             TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, deliveryCommitment, parts);
