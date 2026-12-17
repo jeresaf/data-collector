@@ -63,6 +63,7 @@ class OpenRosaRealHttpIntegrationTest {
                 </data>
               </instance>
               <bind nodeset="/data/name" type="string"/>
+              <bind nodeset="/data/meta/instanceID" type="string"/>
             </model>
           </h:head>
           <h:body>
@@ -678,6 +679,12 @@ class OpenRosaRealHttpIntegrationTest {
             .replace("version=\"1\"", "version=\"2\"")
             .replace("<meta><instanceID/></meta><name/>",
                     "<meta><instanceID/><deprecatedID/></meta><name/><followUpNote/>")
+            // The native package validator requires an explicitly typed blank
+            // instanceID/deprecatedID and typed optional scalar leaves. These
+            // are protocol fields, not authorized historical mapping rules.
+            .replace("</model>",
+                    "<bind nodeset=\"/data/meta/deprecatedID\" type=\"string\"/>"
+                    + "<bind nodeset=\"/data/followUpNote\" type=\"string\"/></model>")
             .replace("</h:body>",
                     "<input ref=\"/data/followUpNote\"><label>Visit notes</label></input></h:body>");
         jdbcTemplate.update("""
