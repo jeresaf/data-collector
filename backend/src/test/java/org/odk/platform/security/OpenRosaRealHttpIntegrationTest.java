@@ -3764,7 +3764,7 @@ class OpenRosaRealHttpIntegrationTest {
                         // Read the durable, exact-bound state independently of the
                         // HTTP response. Run this before publication and again
                         // after the device's interrupted request, before retry.
-                        Runnable verifyPending = () -> {
+                        java.util.concurrent.Callable<Void> verifyPending = () -> {
                             assertEquals("READY",jdbcTemplate.queryForObject(
                                     "SELECT state FROM record_work_items WHERE id=?",String.class,work));
                             assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
@@ -3794,8 +3794,9 @@ class OpenRosaRealHttpIntegrationTest {
                                     consumptionReceipt.recommendationId(),consumptionReceipt.grantId()));
                             assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
                                     withMobileAuthentication(authorization,recoverCompletion).state());
+                            return null;
                         };
-                        verifyPending.run();
+                        verifyPending.call();
                         String bridgeDir = System.getProperty("u06.synthetic.device.bridge");
                         boolean deviceUpload = Boolean.getBoolean("u06.synthetic.device.upload");
                         if (deviceUpload) {
@@ -3844,7 +3845,7 @@ class OpenRosaRealHttpIntegrationTest {
                             assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("ingress.interrupted")),
                                     "Device must interrupt one incomplete explicit amendment request");
                             assertFalse(java.nio.file.Files.exists(dir.resolve("device.passed")));
-                            verifyPending.run();
+                            verifyPending.call();
                             assertFalse(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
                                     "Incomplete ingress must not trigger committed acceptance");
                             syntheticCompletionHttp.releaseInterruptedIngress(work);
@@ -3865,7 +3866,7 @@ class OpenRosaRealHttpIntegrationTest {
                             assertEquals(409,client.send(upload.apply(attemptId,multipart)
                                     .header("Authorization",authorization).build(),
                                     HttpResponse.BodyHandlers.discarding()).statusCode());
-                            verifyPending.run();
+                            verifyPending.call();
                             syntheticCompletionHttp.releaseInterruptedIngress(work);
                             // Ordinary qualification still uses a real loopback
                             // HTTP timeout after committed acceptance.
