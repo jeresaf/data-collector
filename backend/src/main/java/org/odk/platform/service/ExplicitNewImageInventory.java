@@ -48,7 +48,7 @@ final class ExplicitNewImageInventory {
         Objects.requireNonNull(binding);
         require(path != null && path.length() <= 128 && PATH.matcher(path).matches());
         for (String segment : path.substring(1).split("/"))
-            require(!List.of("meta", "instanceid", "deprecatedid").contains(segment.toLowerCase(Locale.ROOT)));
+            require(!List.of("meta", "instanceid", "deprecatedid", "deviceid").contains(segment.toLowerCase(Locale.ROOT)));
         require(image != null && image.length >= 12 && image.length <= MAX_IMAGE);
         byte[] snapshot = image.clone();
         try {

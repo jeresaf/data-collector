@@ -38,7 +38,7 @@ class ExplicitNewImageInventoryTest {
     @Test void rejectsUnsupportedProfilesAndConflictingIdentities() {
         var b = binding(id(6),id(7),"d".repeat(64));
         for (String path : java.util.List.of("/data/meta/instanceID","/data/deprecatedID","/data/photo[1]",
-                "/data/group/repeat/photo","/data/../photo","photo","/data/Meta/photo"))
+                "/data/group/repeat/photo","/data/../photo","photo","/data/Meta/photo","/data/deviceID"))
             assertThrows(IllegalArgumentException.class, () ->
                 ExplicitNewImageInventory.compute(b,path,"image/png",png()));
         for (String mime : java.util.List.of("image/webp","image/jpeg","image/png; charset=utf-8","IMAGE/PNG"))

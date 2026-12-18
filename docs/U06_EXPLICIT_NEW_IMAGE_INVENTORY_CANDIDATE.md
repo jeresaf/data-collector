@@ -1,6 +1,6 @@
 # U06 explicit amendment new-image inventory candidate
 
-This isolated candidate does not change the XML-only explicit-amendment acceptance
+This candidate does not change the XML-only explicit-amendment acceptance
 path. It defines a deterministic, cross-platform digest for one direct newly
 selected image candidate to be used in subsequent native package qualification.
 
@@ -32,10 +32,11 @@ mutation, receipt/attempt/revision mutation and profile denial.
 
 ## Remaining gates
 
-1. Independent signed or server-owned new-image scope that does not enlarge
-   the existing signed historical scalar manifest, live authorization checks,
-   independently qualified target native image prompt, new local intake
-   provenance and validated content decoding.
+1. Independently qualified target native image prompt, new local intake
+   provenance and validated content decoding. Wire the new image signature
+   verifier to independently authenticated current parent V2 scope, committed
+   receipt, approval evidence and key registry/vetoes; no such provider is
+   installed by this candidate.
 2. Encrypted exact-revision freeze of verified XML and one verified media
    payload, including exact filename references, multipart commitment, package
    authentication and process restart; retain existing XML-only format and rules.
@@ -46,5 +47,34 @@ mutation, receipt/attempt/revision mutation and profile denial.
    device acceptance run. Existing XML-only qualification is not evidence for
    media acceptance. No production permission is introduced.
 
-This candidate is prepared independently of the XML-only connected workflow,
-and should not be integrated until that predecessor is qualified.
+## Qualified predecessor and signature-evidence batch
+
+The XML-only predecessor backend b808082ec818bdfb57a775740d4e91a96ff00517
+and Android 04c55e6c8ed662ff064cf82a3ea8ee8d987c200d passed all six PR
+workflows. Android run 50064441150 passed all 14 connected PostgreSQL HTTPS
+profiles. Job 154349743212 recorded each of the four independent process
+phases, exact independent wire binding, connected native encrypted package
+completion and the backend PostgreSQL exact-package completion oracle.
+This qualifies the disposable XML-only native package, not production or media.
+
+The inventory predecessor passed backend push quality run 50073073838.
+A new separately domain-separated Ed25519 statement
+`DC_EXPLICIT_NEW_IMAGE_APPROVAL_V1` binds the exact inventory commitment,
+independent approval ID, approval evidence, policy, independent signer SPKI
+fingerprint and issued/expiry times (at most 120 seconds). The inventory
+commitment already binds the parent envelope and receipt, attempt, working
+revision and actual image bytes. Verification checks independent expected
+statement and key pins, disallows reuse of the parent signer fingerprint,
+requires validity wholly within the independently supplied parent time window,
+checks live vetoes before and after recomputing the actual inventory, and
+returns no operational permission. No client-supplied expected state may be
+trusted. Callback-based synthetic verification is evidence only, not a
+production approval, native field or current custody admission.
+
+The independent non-secret fixed public test vector has statement SHA-256
+`a99ec31f711d1981c2df67fe261fb374ae2d763041a76d240b229e7e42007415`.
+Java, Kotlin, and Android device tests verify it and exercise byte mutation,
+parent/receipt/attempt/revision substitution, expiry, invalid signature/key
+and vetoes. The Java local source-mode harness passed vector, mutation, expiry
+and double veto. Exact Java 17/Android hosted qualification is pending.
+The original scalar manifest and XML-only intake stay unchanged.
