@@ -1,0 +1,123 @@
+package org.odk.platform.service;
+
+import org.junit.jupiter.api.Test;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ExplicitNewImageTargetProbeTest {
+    private final UUID work = new UUID(0,1);
+    private final UUID source = new UUID(0,2);
+    private final UUID target = new UUID(0,3);
+    private static final String IMAGE = "/data/photo";
+    private static final Set<String> SCALARS = Set.of("/data/name");
+    private static final String FORM = """
+        <h:html xmlns:h="http://www.w3.org/1999/xhtml" xmlns="http://www.w3.org/2002/xforms">
+          <h:head><h:title>New image candidate</h:title><model>
+            <instance><data id="household" version="2"><meta><instanceID/><deprecatedID/></meta><name/><photo/></data></instance>
+            <bind nodeset="/data/meta/instanceID" type="string"/>
+            <bind nodeset="/data/meta/deprecatedID" type="string"/>
+            <bind nodeset="/data/name" type="string"/>
+            <bind nodeset="/data/photo" type="binary"/>
+          </model></h:head>
+          <h:body><input ref="/data/name"><label>Name</label></input>
+            <upload ref="/data/photo" mediatype="image/*"><label>New photo</label></upload>
+          </h:body>
+        </h:html>
+        """.strip();
+    private static String sourceForm() {
+        return FORM.replace("version=\"2\"","version=\"1\"")
+                .replace("<deprecatedID/>","").replace("<photo/>","")
+                .replace("<bind nodeset=\"/data/meta/deprecatedID\" type=\"string\"/>","")
+                .replace("<bind nodeset=\"/data/photo\" type=\"binary\"/>","")
+                .replace("<upload ref=\"/data/photo\" mediatype=\"image/*\"><label>New photo</label></upload>","");
+    }
+    private static String hash(String xml) {
+        return ExplicitNewImageApproval.sha256(xml.getBytes(StandardCharsets.UTF_8));
+    }
+    private boolean accepts(String xml) {
+        return ExplicitNewImageTargetProbe.accepts(xml,hash(xml),target,IMAGE,SCALARS);
+    }
+    private ExplicitMappingManifest manifest(String old, String next) {
+        return new ExplicitMappingManifest(work,source,target,hash(old),hash(next),
+                List.of(new ExplicitMappingManifest.FieldRule("/data/name","/data/name",
+                        ExplicitMappingManifest.ScalarType.TEXT)));
+    }
+
+    @Test void exactNativeTargetAndSeparateScalarEvidence() {
+        assertTrue(accepts(FORM));
+        assertFalse(ExplicitNewImageTargetProbe.accepts(FORM,"0".repeat(64),target,IMAGE,SCALARS));
+        assertFalse(ExplicitNewImageTargetProbe.accepts(FORM,hash(FORM),target,IMAGE,Set.of(IMAGE)));
+        var loader = new JavaRosaFormLoader();
+        var manifest = manifest(sourceForm(),FORM);
+        var oldGate = NativeTypedMappingSchemaProbe.inspectExplicit(sourceForm(),FORM,manifest,loader);
+        assertEquals("BLOCKED_STATIC_POLICY",oldGate.get(0).state());
+        var candidate = NativeTypedMappingSchemaProbe.inspectExplicitNewImage(sourceForm(),FORM,manifest,IMAGE,loader);
+        assertEquals("STATIC_EXPLICIT_NEW_IMAGE_CANDIDATE_ONLY",candidate.get(0).staticState());
+        assertEquals("NATIVE_EXPLICIT_NEW_IMAGE_SCHEMA_CANDIDATE_ONLY",candidate.get(0).state());
+        assertFalse(candidate.get(0).canTransfer());
+        assertEquals("BLOCKED_STATIC_POLICY",NativeTypedMappingSchemaProbe.inspectExplicitNewImage(
+                sourceForm().replace("Name","Different name"),FORM,manifest,IMAGE,loader).get(0).state());
+    }
+
+    @Test void nativeAndStaticTargetProfileRefuseUnsupportedVariantsEvenWithFreshHashes() {
+        String upload = "<upload ref=\"/data/photo\" mediatype=\"image/*\"><label>New photo</label></upload>";
+        for (String changed : List.of(
+                FORM.replace("image/*","audio/*"),
+                FORM.replace("type=\"binary\"","type=\"string\""),
+                FORM.replace("<photo/>","<photo>old.jpg</photo>"),
+                FORM.replace("<photo/>","<photo/><photo/>"),
+                FORM.replace(upload,upload + upload),
+                FORM.replace("/data/photo\" mediatype","/data/other\" mediatype"),
+                FORM.replace("type=\"binary\"","type=\"binary\" readonly=\"true()\""),
+                FORM.replace("type=\"string\"/>","type=\"string\" calculate=\"1\"/>"),
+                FORM.replace("</model>","<instance id=\"external\" src=\"https://example.invalid/form\"/></model>"),
+                FORM.replace(upload,"<repeat nodeset=\"/data/photo\">"+upload+"</repeat>"),
+                FORM.replace("</h:body>","<action><setvalue ref=\"/data/photo\" value=\"'old.jpg'\"/></action></h:body>"),
+                FORM.replace("</model>","<bind nodeset=\"/data/photo\" type=\"binary\"/></model>"),
+                FORM.replace("<photo/>","<photo/><other/>").replace("</model>","<bind nodeset=\"/data/other\" type=\"binary\"/></model>"),
+                "<!DOCTYPE html [<!ENTITY attacker SYSTEM \"file:///etc/passwd\">]>" + FORM)) {
+            assertFalse(accepts(changed));
+        }
+    }
+
+    @Test void historicalPathCollisionRemainsDenied() {
+        String old = sourceForm().replace("<name/>","<name/><photo/>");
+        var candidate = NativeTypedMappingSchemaProbe.inspectExplicitNewImage(old,FORM,manifest(old,FORM),
+                IMAGE,new JavaRosaFormLoader());
+        assertEquals("BLOCKED_NEW_IMAGE_HISTORICAL_PATH_COLLISION",candidate.get(0).staticState());
+        assertFalse(candidate.get(0).canTransfer());
+    }
+
+    @Test void signedInventoryAndExactTargetAreQualifiedTogether() throws Exception {
+        assertEquals("ca2cd79c13f58c109de7056fcda15efd5b471a8ee5c41f869ba2659ff47932c0",hash(FORM));
+        UUID reserved = new UUID(0,9);
+        var binding = new ExplicitNewImageInventory.Binding(new UUID(0,1),new UUID(0,2),new UUID(0,3),
+                new UUID(0,4),new UUID(0,5),new UUID(0,6),new UUID(0,7),"uuid:"+new UUID(0,8),
+                "uuid:"+reserved,hash(FORM),"b".repeat(64),"c".repeat(64),"d".repeat(64));
+        var scope = new ExplicitNewImageApproval.Scope(UUID.fromString("00000000-0000-0000-0000-000000000012"),
+                "45ed8c64c470fa76953fd4d02bbd431ea737ecd8c629e24cead17d5a08556a5e","1".repeat(64),"2".repeat(64),
+                "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",1790000001,1790000060);
+        var env = new ExplicitNewImageApproval.Envelope(scope,
+                "OdOkZ_OBoo5nvvuZqbNqiFY76A-zAfNhIrEx7tREUaIPNv6sd8F_e7ZV5Ggo91zxTD330Ij9aooUwB24L7QjDw");
+        var expected = new ExplicitNewImageApproval.Expected(binding,IMAGE,"image/png",
+                "efcdf5db714395ca91497758820074fe55c64133bb628d14a80e60137f498ec7","06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9","4".repeat(64),
+                1790000000,1790000090);
+        var key = java.security.KeyFactory.getInstance("Ed25519").generatePublic(new java.security.spec.X509EncodedKeySpec(
+                java.util.Base64.getDecoder().decode("MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")));
+        byte[] image = java.util.HexFormat.of().parseHex("89504e470d0a1a0a01020304");
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        var proof = ExplicitNewImageApproval.inspectTarget(env,expected,key,1790000002,image,FORM,SCALARS,
+                (bound,statement)->{ checks.incrementAndGet(); return false; });
+        assertEquals("VERIFIED_NEW_IMAGE_TARGET_AND_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",proof.state());
+        assertEquals(4,checks.get());
+        assertFalse(proof.canTransfer() || proof.canFinalize() || proof.canSubmit());
+        checks.set(0);
+        assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectTarget(
+                env,expected,key,1790000002,image,FORM,SCALARS,(bound,statement)->checks.incrementAndGet()==3).state());
+        assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectTarget(
+                env,expected,key,1790000002,image,FORM.replace("New photo","Changed"),SCALARS,(bound,statement)->false).state());
+    }
+}

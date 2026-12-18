@@ -128,6 +128,29 @@ final class ExplicitNewImageApproval {
         }
     }
 
+    /**
+     * Separate native target + signature candidate. Mapped paths must come
+     * from the independently authenticated parent V2 scalar manifest. A
+     * second exact inventory and current-veto check follows native parsing.
+     * No production intake methods call this evidence-only entry point.
+     */
+    static Evidence inspectTarget(Envelope envelope, Expected expected, PublicKey trustedKey,
+                                  long now, byte[] actualImage, String targetXForm,
+                                  java.util.Set<String> manifestScalarPaths, CurrentVeto veto) {
+        try {
+            if (!VERIFIED.equals(inspect(envelope,expected,trustedKey,now,actualImage,veto).state()))
+                return new Evidence(BLOCKED);
+            if (!ExplicitNewImageTargetProbe.accepts(targetXForm,expected.binding().targetXFormSha256(),
+                    expected.binding().target(),expected.path(),java.util.Set.copyOf(manifestScalarPaths)))
+                return new Evidence(BLOCKED);
+            if (!VERIFIED.equals(inspect(envelope,expected,trustedKey,now,actualImage,veto).state()))
+                return new Evidence(BLOCKED);
+            return new Evidence("VERIFIED_NEW_IMAGE_TARGET_AND_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY");
+        } catch (Exception rejected) {
+            return new Evidence(BLOCKED);
+        }
+    }
+
     static String sha256(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }

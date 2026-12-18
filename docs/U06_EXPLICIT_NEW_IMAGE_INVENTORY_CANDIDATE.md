@@ -32,8 +32,8 @@ mutation, receipt/attempt/revision mutation and profile denial.
 
 ## Remaining gates
 
-1. Independently qualified target native image prompt, new local intake
-   provenance and validated content decoding. Wire the new image signature
+1. New local intake provenance and validated content decoding. Qualify the new
+   exact target native image prompt and combined signature-evidence candidate. Wire the new image signature
    verifier to independently authenticated current parent V2 scope, committed
    receipt, approval evidence and key registry/vetoes; no such provider is
    installed by this candidate.
@@ -78,3 +78,52 @@ parent/receipt/attempt/revision substitution, expiry, invalid signature/key
 and vetoes. The Java local source-mode harness passed vector, mutation, expiry
 and double veto. Exact Java 17/Android hosted qualification is pending.
 The original scalar manifest and XML-only intake stay unchanged.
+
+## Exact new-image target schema candidate
+
+Paired backend 4fd7867b2a9dc4ecca8816bfb670d561a9030369 / Android
+2a330d18cdb1d93ebe6b82b697c590aed2a3c6a2 passed all six hosted workflows,
+including all 14 connected PostgreSQL/HTTPS profiles (Android run 50276951156).
+Job 155078215788 retained the exact encrypted XML completion oracles.
+The independent new-image signature device vector ran in the real API 35
+instrumentation suite. These results do not qualify attachment persistence.
+
+This batch adds an identical Java static target profile on both platforms,
+plus independent JavaRosa form entry probes. Require exact trusted target
+SHA, one inline model and instance, a single direct non-repeating explicitly
+typed binary image upload with exact image/* mediatype and blank instance
+leaf, and the expected authenticated scalar target paths as ordinary native
+input prompts. The initial narrow subset permits only label/hint text,
+static scalar binds, groups and one image upload; reject secondary/external
+instances, actions, calculation/relevance/constraint/read-only attributes,
+repeat/selection controls, ambiguous paths, default image names, namespaces
+that cannot be unambiguously interpreted, other media and metadata targets.
+The static cap is 512 KiB, 10,000 elements and bounded path/nesting depth;
+actual native evaluation must independently agree, with no retained model.
+
+The parent scalar V2 authorization remains globally upload-denying. A new
+package-private *candidate* schema entry point independently verifies exact
+source and target hashes, requires a genuinely new image path (no exact,
+ancestor or descendant collision in the historical instance), and admits
+only the qualified single upload into the distinct static/native evidence
+states. It never modifies the existing scalar manifest or operational
+authorization paths. The source variant remains scalar-only.
+
+A combined evidence method verifies the independent signature and exact image
+inventory, checks the native target against the target SHA, version ID and
+path from the independently expected binding, then repeats signature,
+inventory and live-veto checks. Mapped scalar paths must be derived by a
+trusted caller from the authenticated parent manifest. Four veto checks for
+the positive candidate are tested, including withdrawal after native
+validation. No current production veto/approval provider is installed.
+The fixed independent combined synthetic statement hash is
+`efcdf5db714395ca91497758820074fe55c64133bb628d14a80e60137f498ec7`.
+Static profile positive and ten negative local source-mode checks passed.
+Java 17 and real Android/JavaRosa qualification pending.
+
+The image bytes in fixed framing vectors are non-decodable synthetic header
+fixtures, not proof of valid image content. Remaining gates include bounded
+actual PNG/JPEG decoding, new-image local provenance, immutable encrypted
+attachment package and XML reference/byte binding, rollback-safe attachment
+journal and committed synthetic connected acceptance/recovery. Historical
+media copying and production admission remain explicitly disabled.

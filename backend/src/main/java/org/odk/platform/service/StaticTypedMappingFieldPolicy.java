@@ -87,9 +87,38 @@ public final class StaticTypedMappingFieldPolicy {
 
     public static List<ExplicitFinding> inspectExplicit(
             String sourceXml, String targetXml, ExplicitMappingManifest manifest) {
+        return inspectExplicitInternal(sourceXml,targetXml,manifest,null);
+    }
+
+    /**
+     * Separate candidate only. The ordinary scalar scope remains globally
+     * upload-denying. Never use these findings as a V2 grant or as permission
+     * to read a historical image. Initially require a genuinely new field.
+     */
+    static List<ExplicitFinding> inspectExplicitNewImage(
+            String sourceXml, String targetXml, ExplicitMappingManifest manifest, String imagePath) {
+        if (manifest == null) throw new IllegalArgumentException("Mapping manifest required");
+        try {
+            if (sourceXml == null || sourceXml.length() > 524288 ||
+                    !manifest.sourceXFormSha256().equals(ExplicitNewImageApproval.sha256(
+                            sourceXml.getBytes(java.nio.charset.StandardCharsets.UTF_8))) ||
+                    !ExplicitNewImageTargetProbe.accepts(targetXml,manifest.targetXFormSha256(),
+                            manifest.targetFormVersionId(),imagePath,
+                            manifest.rules().stream().map(ExplicitMappingManifest.FieldRule::targetPath)
+                                    .collect(java.util.stream.Collectors.toUnmodifiableSet())))
+                throw new IllegalArgumentException("New image profile unavailable");
+            return inspectExplicitInternal(sourceXml,targetXml,manifest,imagePath);
+        } catch (Exception rejected) {
+            return manifest.rules().stream().map(rule -> new ExplicitFinding(rule,
+                    "BLOCKED_NEW_IMAGE_TARGET_PROFILE")).toList();
+        }
+    }
+
+    private static List<ExplicitFinding> inspectExplicitInternal(
+            String sourceXml, String targetXml, ExplicitMappingManifest manifest, String qualifiedNewImage) {
         if (manifest == null) throw new IllegalArgumentException("Mapping manifest required");
         Model old = model(sourceXml);
-        Model next = model(targetXml);
+        Model next = model(targetXml,qualifiedNewImage != null);
         // A rename may map only a removed leaf to a genuinely new leaf;
         // ambiguity anywhere in either inventory blocks the entire proposal.
         Set<String> oldPaths = explicitInventory(old);
@@ -101,7 +130,11 @@ public final class StaticTypedMappingFieldPolicy {
         List<ExplicitFinding> findings = new ArrayList<>();
         for (var rule : manifest.rules()) {
             String state;
-            if (!identity || !old.safe() || !next.safe()) {
+            if (qualifiedNewImage != null && oldPaths.stream().anyMatch(path ->
+                    path.equals(qualifiedNewImage) || path.startsWith(qualifiedNewImage + "/") ||
+                            qualifiedNewImage.startsWith(path + "/"))) {
+                state = "BLOCKED_NEW_IMAGE_HISTORICAL_PATH_COLLISION";
+            } else if (!identity || !old.safe() || !next.safe()) {
                 state = "BLOCKED_DYNAMIC_OR_EXTERNAL_FORM";
             } else if (isMetadata(rule.sourcePath()) || isMetadata(rule.targetPath())) {
                 state = "BLOCKED_METADATA";
@@ -114,7 +147,8 @@ public final class StaticTypedMappingFieldPolicy {
                     !rule.type().name().equals(next.type(rule.targetPath()))) {
                 state = "BLOCKED_TYPE_OR_UNSUPPORTED";
             } else {
-                state = "STATIC_EXPLICIT_CANDIDATE_ONLY";
+                state = qualifiedNewImage == null ? "STATIC_EXPLICIT_CANDIDATE_ONLY" :
+                        "STATIC_EXPLICIT_NEW_IMAGE_CANDIDATE_ONLY";
             }
             findings.add(new ExplicitFinding(rule, state));
         }
@@ -209,7 +243,11 @@ public final class StaticTypedMappingFieldPolicy {
         }
     }
 
-    private static Model model(String xml) {
+    private static Model model(String xml) { return model(xml,false); }
+
+    // Only called with true after the separate exact static + native image
+    // gate has accepted the same immutable target XForm string.
+    private static Model model(String xml, boolean qualifiedTargetImage) {
         if (xml == null || xml.isBlank() || xml.length() > 8_388_608) {
             throw new IllegalArgumentException("Form is missing or too large");
         }
@@ -248,6 +286,7 @@ public final class StaticTypedMappingFieldPolicy {
             }
             boolean safe = true;
             for (String type : DYNAMIC) {
+                if (qualifiedTargetImage && "upload".equals(type)) continue;
                 if (doc.getElementsByTagNameNS(XF, type).getLength() != 0) {
                     safe = false;
                 }
