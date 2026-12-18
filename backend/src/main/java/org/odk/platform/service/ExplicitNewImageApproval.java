@@ -151,6 +151,28 @@ final class ExplicitNewImageApproval {
         }
     }
 
+    /** Full content decode is separate from earlier framing evidence. */
+    static Evidence inspectDecodedTarget(Envelope envelope, Expected expected, PublicKey trustedKey,
+                                         long now, byte[] actualImage, String targetXForm,
+                                         java.util.Set<String> manifestScalarPaths, CurrentVeto veto) {
+        if (actualImage == null || actualImage.length < 12 ||
+                actualImage.length > ExplicitNewImageContentProfile.MAX_BYTES) return new Evidence(BLOCKED);
+        byte[] snapshot = actualImage.clone();
+        try {
+            if (!"VERIFIED_NEW_IMAGE_TARGET_AND_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY".equals(
+                    inspectTarget(envelope,expected,trustedKey,now,snapshot,targetXForm,manifestScalarPaths,veto).state()))
+                return new Evidence(BLOCKED);
+            if (ExplicitNewImageContent.inspect(expected.mime(),snapshot) == null ||
+                    !VERIFIED.equals(inspect(envelope,expected,trustedKey,now,snapshot,veto).state()))
+                return new Evidence(BLOCKED);
+            return new Evidence("VERIFIED_NEW_IMAGE_DECODED_TARGET_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY");
+        } catch (Exception rejected) {
+            return new Evidence(BLOCKED);
+        } finally {
+            Arrays.fill(snapshot,(byte)0);
+        }
+    }
+
     static String sha256(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }

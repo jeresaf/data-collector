@@ -119,5 +119,27 @@ class ExplicitNewImageTargetProbeTest {
                 env,expected,key,1790000002,image,FORM,SCALARS,(bound,statement)->checks.incrementAndGet()==3).state());
         assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectTarget(
                 env,expected,key,1790000002,image,FORM.replace("New photo","Changed"),SCALARS,(bound,statement)->false).state());
+        assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectDecodedTarget(
+                env,expected,key,1790000002,image,FORM,SCALARS,(bound,statement)->false).state());
+        var decodedScope = new ExplicitNewImageApproval.Scope(scope.approvalId(),"915add2b79419678d232feca96dc3f9983f9f0e3fd24105f2870e90b0430eac0",
+                scope.approvalEvidenceSha256(),scope.policySha256(),scope.signingKeySha256(),scope.issuedAt(),scope.expiresAt());
+        var decodedEnv = new ExplicitNewImageApproval.Envelope(decodedScope,"dvy-VXWzm8wLpZSM1B9dlm7juadIzBecbz9Wh-aHT5GxMCf0BfmyewCcKWu9LU5hX4G3auMLUheeI3UiNbGsDw");
+        var decodedExpected = new ExplicitNewImageApproval.Expected(binding,IMAGE,"image/png","091ae3e012ba5f0c1f5eca8ead30d641439c63dc360a2459eabbae3fc8dde3f3",
+                scope.signingKeySha256(),expected.parentSigningKeySha256(),expected.parentNotBefore(),expected.parentExpiresAt());
+        byte[] realImage = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=");
+        checks.set(0);
+        var decoded = ExplicitNewImageApproval.inspectDecodedTarget(decodedEnv,decodedExpected,key,1790000002,
+                realImage,FORM,SCALARS,(bound,statement)->{ checks.incrementAndGet(); return false; });
+        assertEquals("VERIFIED_NEW_IMAGE_DECODED_TARGET_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",decoded.state());
+        assertEquals(6,checks.get());
+        assertFalse(decoded.canReadHistoricalAnswers() || decoded.canTransfer() || decoded.canFinalize() || decoded.canSubmit());
+        checks.set(0);
+        assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectDecodedTarget(
+                decodedEnv,decodedExpected,key,1790000002,realImage,FORM,SCALARS,
+                (bound,statement)->checks.incrementAndGet()==5).state());
+        byte[] changed = realImage.clone();
+        changed[changed.length-1] ^= 1;
+        assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectDecodedTarget(
+                decodedEnv,decodedExpected,key,1790000002,changed,FORM,SCALARS,(bound,statement)->false).state());
     }
 }

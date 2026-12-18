@@ -127,3 +127,52 @@ actual PNG/JPEG decoding, new-image local provenance, immutable encrypted
 attachment package and XML reference/byte binding, rollback-safe attachment
 journal and committed synthetic connected acceptance/recovery. Historical
 media copying and production admission remain explicitly disabled.
+
+### Separate bounded decoded-content evidence (U06-1C follow-up)
+
+Predecessor native target qualification: backend `1729c113ba9b945c2b859512986814f54cbd5250`
+(workflows 50287406415, 50287406531, 50287406637); Android
+`e3cfb819f929a7586d203d60dc76aef028e6427a` (workflows 50287412881,
+50287413520, 50287412877; connected 14/14). All six passed.
+
+The new paired, identical Java content profile bounds input to 1,500,000
+bytes, each dimension to 4,096, and total area to 4,194,304 pixels.
+PNG must be RGB/RGBA, 8-bit, non-interlaced, with only IHDR, IDAT and
+IEND, valid CRCs, exactly one complete bounded zlib row stream and valid
+row filters. JPEG must be 8-bit baseline, grayscale or three-component,
+single complete sequential scan with bounded distinct quantization and
+Huffman tables, exact MCU/block entropy framing, terminal padding and EOI;
+only an optional thumbnail-free JFIF APP0 header is allowed. Reject
+metadata-bearing, animated, progressive, interlaced, restart-interval,
+truncated, mismatched MIME, and trailing-data variants. This restrictive
+initial profile does not normalize or silently re-encode media.
+
+Backend full decode uses the known JDK ImageIO readers with an in-memory
+stream, rejects reader warnings, and verifies dimensions. Android uses
+ImageDecoder (API 28+, otherwise fail closed), software pixels, sRGB,
+partial-image rejection and verified dimensions/allocation. Returned
+evidence consists only of exact original snapshot MIME, dimensions, byte
+length and SHA-256. Temporary byte snapshots are wiped and native image
+buffers released, not a claim of guaranteed runtime/native memory erasure.
+No plaintext temporary file, retained bitmap or upload is added.
+
+A distinct `inspectDecodedTarget` candidate validates the signed exact
+snapshot and native target, requires actual decoding, and repeats the
+signature, inventory and current-veto checks after decoding (six live
+checks on success). The earlier synthetic header-only vector still tests
+signature/target framing but fails the decoded-content gate. The independent
+real PNG signed vector binds scope SHA
+`091ae3e012ba5f0c1f5eca8ead30d641439c63dc360a2459eabbae3fc8dde3f3`.
+A late veto or content mutation blocks the candidate. All operation rights
+remain false. No authority, endpoint, production registry, or historical
+media transfer was added.
+
+Local source-mode JDK 21 actual decode/framing: three positive and eleven
+negative cases passed; independent signed PNG/inventory/actual decode and
+late-veto check also passed with the native schema probe stubbed only
+(the unchanged real probe passed the predecessor CI). Java 17 hosted and
+actual Android qualification of the new code remain pending. Added JVM
+and real device regression tests, including a signed combined native
+image target, content, and approval recheck. Remaining gates: provenance,
+encrypted immutable attachment package and exact XML/media binding,
+rollback-safe attachment journal, committed connected acceptance/recovery.
