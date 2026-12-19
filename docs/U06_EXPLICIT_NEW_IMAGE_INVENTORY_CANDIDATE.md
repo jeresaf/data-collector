@@ -176,3 +176,47 @@ and real device regression tests, including a signed combined native
 image target, content, and approval recheck. Remaining gates: provenance,
 encrypted immutable attachment package and exact XML/media binding,
 rollback-safe attachment journal, committed connected acceptance/recovery.
+
+## U06-1D-R / U06-1E: exact XML reference reconstruction
+
+The decoded-content predecessor (backend 09f4588cccf9db97a0db1c9e6c8fb7715ee59e9a,
+Android 4c3fc82550490a6bf666293eb4880a3f94cc94d5) passed all six workflows.
+The next Android staging commit acbfca7e455a3ea85bc17900fb5694d13e91d45e
+passed contract/security, but all 14 connected profiles failed at the
+new staging device fixture: run 50382213954/job 155444510865 reported
+AccessDeniedException for Files.createLink in the no-backup vault.
+The Android correction uses a stable work-scoped exclusive file lock,
+authenticated/fsynced encrypted temp, absence check and same-directory
+atomic move with no fallback. Only cooperating publishers are covered;
+hostile filesystem writers and directory power-loss/rollback are excluded.
+
+The next paired candidate reconciles one actual serialized instance against
+the independently hash-pinned exact XForm, the deterministic signed image
+inventory and independently expected scalar values. Strict complete
+instance shape, exact form ID/version, exact new/old metadata IDs, blank
+template leaves, one exact image filename and exact scalar leaves are
+required. This narrower initial serialization subset accepts only text and
+canonical signed-32-bit integer mapped answers, no historic content, no
+extra metadata, default values, repeated/missing/extra fields or replacement
+references. The XML parser is bounded and rejects external entities,
+DTDs and unsupported structure. The backend independently builds a new
+JavaRosa form, applies the expected scalar values and one binary-prompt
+filename with native answer APIs, serializes and checks the result.
+The Android candidate uses the actual staged ciphertext, a disposable
+JavaRosa model and real XForm serialization, followed by exact XML
+reconciliation and a second authenticated recovery/veto check.
+
+The identical shared reference profile derives a domain-separated
+length-framed SHA-256 commitment to exact XML length/hash and the existing
+signed inventory commitment. This is not the multipart wire contract or
+a grant. Backend recomputes actual image decode/signature/target evidence
+before and after XML reconstruction and returns metadata only.
+Independent synthetic canonical reference vector: XML length 310,
+SHA-256 645a44df5269f92052faffcf7cfbbb0168c0a73171d5cfaa7b7f8824bd96806a,
+joint reference SHA-256 ae574916dcc8624be6b43b2a71b27abc6f2788f6d2e535cd63dee93ce6a5f6c5.
+Local JDK21 shared static profile: 1 positive + 11 negative PASS.
+Real JavaRosa reconstruction, Android filesystem correction and device
+serialization pending hosted CI. The synthetic independently expected
+scalar map is not a production current-revision provider. Frozen encrypted
+multipart package, actual backend acceptance/journal and recovery remain
+blocked; no operational permission is added.

@@ -141,5 +141,50 @@ class ExplicitNewImageTargetProbeTest {
         changed[changed.length-1] ^= 1;
         assertEquals("BLOCKED_NEW_IMAGE_APPROVAL_EVIDENCE",ExplicitNewImageApproval.inspectDecodedTarget(
                 decodedEnv,decodedExpected,key,1790000002,changed,FORM,SCALARS,(bound,statement)->false).state());
+        // Actual submitted XML bytes are checked against the independently
+        // expected values and a second fresh native reconstruction.
+        var scalars = java.util.Map.of("/data/name","Alice & Bob");
+        var inventory = ExplicitNewImageInventory.compute(binding,IMAGE,"image/png",realImage);
+        String data = "<data id=\"household\" version=\"2\"><meta><instanceID>"+binding.reservedInstance()+
+                "</instanceID><deprecatedID>"+binding.sourceInstance()+"</deprecatedID></meta>"+
+                "<name>Alice &amp; Bob</name><photo>"+inventory.filename()+"</photo></data>";
+        byte[] xml = data.getBytes(StandardCharsets.UTF_8);
+        checks.set(0);
+        var packageProof = ExplicitNewImageXmlPackageProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                realImage,FORM,scalars,xml,(bound,statement)->{ checks.incrementAndGet(); return false; });
+        assertNotNull(packageProof);
+        assertEquals(12,checks.get());
+        assertEquals(310,packageProof.xmlBytes());
+        assertEquals("645a44df5269f92052faffcf7cfbbb0168c0a73171d5cfaa7b7f8824bd96806a",packageProof.xmlSha256());
+        assertEquals("ae574916dcc8624be6b43b2a71b27abc6f2788f6d2e535cd63dee93ce6a5f6c5",packageProof.referenceSha256());
+        assertEquals(xml.length,packageProof.xmlBytes());
+        assertEquals(ExplicitNewImageApproval.sha256(xml),packageProof.xmlSha256());
+        assertEquals(inventory.inventorySha256(),packageProof.inventorySha256());
+        assertEquals(inventory.filename(),packageProof.filename());
+        assertEquals(ExplicitNewImageXmlReferenceProfile.commitment(inventory.inventorySha256(),
+                ExplicitNewImageApproval.sha256(xml),xml.length),packageProof.referenceSha256());
+        assertFalse(packageProof.canTransfer() || packageProof.canFinalize() || packageProof.canSubmit());
+        for (String wrong : List.of(
+                data.replace(inventory.filename(),"old.jpg"),
+                data.replace(inventory.filename(),""),
+                data.replace("<photo>","<photo unexpected=\"true\">"),
+                data.replace("</photo>","</photo><photo>"+inventory.filename()+"</photo>"),
+                data.replace("</data>","<extra>old.jpg</extra></data>"),
+                data.replace("Alice &amp; Bob",inventory.filename()),
+                data.replace("Alice &amp; Bob","Changed"),
+                data.replace(binding.reservedInstance(),binding.sourceInstance()),
+                data.replace("version=\"2\"","version=\"3\""),
+                data.replace("<data ","<data xmlns=\"urn:unexpected\" "),
+                data.replace("<name>","<name><!-- unexpected -->"),
+                "<!DOCTYPE data [<!ENTITY injected SYSTEM \"file:///etc/passwd\">]>"+data)) {
+            assertNull(ExplicitNewImageXmlPackageProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                    realImage,FORM,scalars,wrong.getBytes(StandardCharsets.UTF_8),(bound,statement)->false));
+        }
+        assertNull(ExplicitNewImageXmlPackageProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                changed,FORM,scalars,xml,(bound,statement)->false));
+        checks.set(0);
+        assertNull(ExplicitNewImageXmlPackageProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                realImage,FORM,scalars,xml,(bound,statement)->checks.incrementAndGet()==11));
+        assertEquals(11,checks.get());
     }
 }
