@@ -220,3 +220,12 @@ serialization pending hosted CI. The synthetic independently expected
 scalar map is not a production current-revision provider. Frozen encrypted
 multipart package, actual backend acceptance/journal and recovery remain
 blocked; no operational permission is added.
+
+
+### Frozen native package qualification (next U06 implementation slice)
+
+The preceding hosted H2 result exposed a real defect: JavaRosa 4.3.2 creates a fresh instance ID during native instance construction. The probe now independently proves the target metadata slot blank, checks the generated ID, replaces only that freshly generated identifier with the reserved ID, and requires exact native readback. Deprecated metadata remains blank before assignment.
+
+The frozen frame is a deterministic bounded binary representation of the exact native XML and the one authenticated new image, with ordered length-prefixed scope, inventory, path, filename, MIME and SHA-256 bindings. The server-side probe independently parses the frame against an externally pinned digest, recomputes the image inventory, repeats signature, target, native XML and current authorization qualification, and returns evidence only. It is not an HTTP multipart format or an accepted submission. The independent fixture vector is 886 bytes, SHA-256 `622fb1437282de17d3b54bb907d9fa143278bb2aa1ad428cb0b13fcfb17b7957`. A focused signed-native reconstruction and frame test passed against the pinned predecessor build and its JavaRosa dependencies locally (JDK 21, source/target 17; not a complete Java 17 or hosted suite run). Negative cases include wrong pin, mutated frame, altered payload with recomputed outer digest, stale XML and late veto.
+
+The prior Android connected run passed 13 of 14 profile jobs; the remaining interrupted-upstream profile stopped in Gradle before instrumentation. Both new revisions require fresh hosted qualification. There is no production upload, receipt, database/attachment transaction, release authorization, or power-loss durability claim in this slice.

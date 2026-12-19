@@ -186,5 +186,45 @@ class ExplicitNewImageTargetProbeTest {
         assertNull(ExplicitNewImageXmlPackageProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
                 realImage,FORM,scalars,xml,(bound,statement)->checks.incrementAndGet()==11));
         assertEquals(11,checks.get());
+        byte[] frame=ExplicitNewImageFrozenFrame.encode(decodedExpected.scopeSha256(),inventory.inventorySha256(),
+                inventory.fieldPath(),inventory.filename(),inventory.mime(),xml,realImage);
+        String packageSha=ExplicitNewImageFrozenFrame.sha(frame);
+        assertEquals(886,frame.length);
+        assertEquals("622fb1437282de17d3b54bb907d9fa143278bb2aa1ad428cb0b13fcfb17b7957",packageSha);
+        assertArrayEquals(frame,ExplicitNewImageFrozenFrame.encode(decodedExpected.scopeSha256(),inventory.inventorySha256(),
+                inventory.fieldPath(),inventory.filename(),inventory.mime(),xml,realImage));
+        var frozen=ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                frame,packageSha,FORM,scalars,(bound,statement)->false);
+        assertNotNull(frozen);
+        assertEquals(packageSha,frozen.packageSha256());
+        assertEquals(frame.length,frozen.packageBytes());
+        assertEquals(packageProof,frozen.reference());
+        assertFalse(frozen.canTransfer() || frozen.canFinalize() || frozen.canSubmit());
+        try(var parts=ExplicitNewImageFrozenFrame.open(frame,decodedExpected.scopeSha256(),inventory.inventorySha256(),packageSha)) {
+            assertArrayEquals(xml,parts.xml);
+            assertArrayEquals(realImage,parts.image);
+        }
+        byte[] corruptedFrame=frame.clone(); corruptedFrame[corruptedFrame.length-1]^=1;
+        for(byte[] badFrame: List.of(corruptedFrame,java.util.Arrays.copyOf(frame,frame.length+1),
+                java.util.Arrays.copyOf(frame,frame.length-1))) {
+            assertNull(ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                    badFrame,ExplicitNewImageFrozenFrame.sha(badFrame),FORM,scalars,(bound,statement)->false));
+        }
+        assertNull(ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                frame,"0".repeat(64),FORM,scalars,(bound,statement)->false));
+        // A correctly framed but substituted payload is independently rejected.
+        byte[] switched=ExplicitNewImageFrozenFrame.encode(decodedExpected.scopeSha256(),inventory.inventorySha256(),
+                inventory.fieldPath(),inventory.filename(),inventory.mime(),xml,changed);
+        assertNull(ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                switched,ExplicitNewImageFrozenFrame.sha(switched),FORM,scalars,(bound,statement)->false));
+        byte[] stale=ExplicitNewImageFrozenFrame.encode(decodedExpected.scopeSha256(),inventory.inventorySha256(),
+                inventory.fieldPath(),inventory.filename(),inventory.mime(),data.replace("Alice &amp; Bob","Changed")
+                        .getBytes(StandardCharsets.UTF_8),realImage);
+        assertNull(ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                stale,ExplicitNewImageFrozenFrame.sha(stale),FORM,scalars,(bound,statement)->false));
+        checks.set(0);
+        assertNull(ExplicitNewImageXmlPackageProbe.inspectFrozen(decodedEnv,decodedExpected,key,1790000002,
+                frame,packageSha,FORM,scalars,(bound,statement)->checks.incrementAndGet()==11));
+        assertEquals(11,checks.get());
     }
 }

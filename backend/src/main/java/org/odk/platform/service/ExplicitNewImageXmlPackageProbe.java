@@ -61,7 +61,21 @@ final class ExplicitNewImageXmlPackageProbe {
                     nativeForm.getFormDef().getSubmissionProfile().getRef()==null);
             var root=nativeForm.getInstance().getRoot();
             var metadata=resolve(root,"/"+root.getName()+"/meta");
-            setMetadata(metadata,"instanceID",binding.reservedInstance());
+            // FormDefinition.createNew generates a fresh instanceID in its
+            // constructor; the independently parsed target template above
+            // already proves the ID was blank. Replace only that generated
+            // identifier in the disposable native model, not an old record.
+            require(metadata.getChildMultiplicity("instanceID")==1);
+            var fresh=metadata.getChild("instanceID",0);
+            require(fresh!=null && fresh.isLeaf() && fresh.getDataType()==Constants.DATATYPE_TEXT &&
+                    fresh.getValue()!=null && fresh.getValue().getValue() instanceof String);
+            String generated=(String)fresh.getValue().getValue();
+            require(generated.startsWith("uuid:") &&
+                    generated.equals("uuid:"+java.util.UUID.fromString(generated.substring(5))) &&
+                    !generated.equals("uuid:"+new java.util.UUID(0,0)) &&
+                    generated.equals(nativeForm.getInstanceId()));
+            nativeForm.setInstanceId(binding.reservedInstance());
+            require(binding.reservedInstance().equals(fresh.getValue().getValue()));
             setMetadata(metadata,"deprecatedID",binding.sourceInstance());
             var encountered=new HashSet<String>();
             boolean imageSeen=false, ended=false;
@@ -104,6 +118,29 @@ final class ExplicitNewImageXmlPackageProbe {
                     inventory.filename());
         } catch (Exception rejected) { return null; }
         finally { Arrays.fill(media,(byte)0); Arrays.fill(xml,(byte)0); }
+    }
+
+    record FrozenEvidence(String packageSha256,int packageBytes,Evidence reference) {
+        boolean canTransfer() { return false; }
+        boolean canFinalize() { return false; }
+        boolean canSubmit() { return false; }
+    }
+
+    /** Exact independently pinned two-part bytes; no transport or persistence. */
+    static FrozenEvidence inspectFrozen(ExplicitNewImageApproval.Envelope envelope,ExplicitNewImageApproval.Expected expected,
+                            PublicKey key,long now,byte[] frame,String expectedPackageSha,String targetXForm,
+                            Map<String,String> expectedScalars,ExplicitNewImageApproval.CurrentVeto veto) {
+        try (var parts=ExplicitNewImageFrozenFrame.open(frame,expected.scopeSha256(),
+                envelope.scope().inventorySha256(),expectedPackageSha)) {
+            var inventory=ExplicitNewImageInventory.compute(expected.binding(),expected.path(),expected.mime(),parts.image);
+            require(parts.path.equals(inventory.fieldPath()) && parts.filename.equals(inventory.filename()) &&
+                    parts.mime.equals(inventory.mime()) && parts.imageSha.equals(inventory.sha256()) &&
+                    parts.inventorySha.equals(inventory.inventorySha256()));
+            var proof=inspect(envelope,expected,key,now,parts.image,targetXForm,expectedScalars,parts.xml,veto);
+            require(proof!=null && proof.referenceSha256().equals(parts.referenceSha) &&
+                    proof.xmlSha256().equals(parts.xmlSha) && proof.xmlBytes()==parts.xml.length);
+            return new FrozenEvidence(parts.packageSha,frame.length,proof);
+        } catch(Exception rejected) { return null; }
     }
 
     private static void setMetadata(TreeElement meta,String name,String value) {
