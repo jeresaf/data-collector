@@ -204,6 +204,56 @@ class ExplicitNewImageTargetProbeTest {
             assertArrayEquals(xml,parts.xml);
             assertArrayEquals(realImage,parts.image);
         }
+        // Cross-platform frozen -> actual multipart wire candidate. Independent
+        // length-framed SHA-256 vector, also checked against the existing core.
+        String wireSha="7a08bfc6efdb991eade8a244aa8b657b43db9b8abd7b158d81c4cbbd83d310ec";
+        var wireBinding=new ProtectedSubmissionCommitment.Binding(binding.project(),binding.actor(),binding.work(),
+                binding.source(),binding.target(),binding.attempt(),binding.reservedInstance(),
+                RecordWorkService.WorkType.AMENDMENT);
+        assertEquals(wireSha,ProtectedSubmissionCommitment.fromFrozenImage(wireBinding,xml,
+                inventory.filename(),inventory.mime(),realImage));
+        var multipart=new org.springframework.util.LinkedMultiValueMap<String,org.springframework.web.multipart.MultipartFile>();
+        var xmlPart=org.mockito.Mockito.spy(new org.springframework.mock.web.MockMultipartFile(
+                "xml_submission_file","submission.xml","text/xml",xml));
+        var imagePart=org.mockito.Mockito.spy(new org.springframework.mock.web.MockMultipartFile(
+                inventory.filename(),inventory.filename(),inventory.mime(),realImage));
+        multipart.add("xml_submission_file",xmlPart);
+        multipart.add(inventory.filename(),imagePart);
+        var wireProof=ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false);
+        assertNotNull(wireProof);
+        assertEquals(wireSha,wireProof.wireSha256());
+        assertEquals(frozen,wireProof.frozen());
+        assertFalse(wireProof.canTransfer() || wireProof.canFinalize() || wireProof.canSubmit());
+        org.mockito.Mockito.verify(xmlPart,org.mockito.Mockito.times(1)).getInputStream();
+        org.mockito.Mockito.verify(imagePart,org.mockito.Mockito.times(1)).getInputStream();
+        assertEquals(wireSha,ProtectedSubmissionCommitment.fromMultipart(wireBinding,multipart));
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,"0".repeat(64),FORM,scalars,multipart,(bound,statement)->false));
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                "0".repeat(64),wireSha,FORM,scalars,multipart,(bound,statement)->false));
+        checks.set(0);
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->checks.incrementAndGet()==11));
+        multipart.add(inventory.filename(),imagePart);
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false));
+        multipart.set(inventory.filename(),new org.springframework.mock.web.MockMultipartFile(
+                inventory.filename(),inventory.filename(),"image/jpeg",realImage));
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false));
+        multipart.set(inventory.filename(),new org.springframework.mock.web.MockMultipartFile(
+                inventory.filename(),"wrong.png",inventory.mime(),realImage));
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false));
+        multipart.set(inventory.filename(),new org.springframework.mock.web.MockMultipartFile(
+                inventory.filename(),inventory.filename(),inventory.mime(),changed));
+        assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false));
+        var wrongAttempt=new ProtectedSubmissionCommitment.Binding(binding.project(),binding.actor(),binding.work(),
+                binding.source(),binding.target(),UUID.randomUUID(),binding.reservedInstance(),RecordWorkService.WorkType.AMENDMENT);
+        assertNotEquals(wireSha,ProtectedSubmissionCommitment.fromFrozenImage(wrongAttempt,xml,
+                inventory.filename(),inventory.mime(),realImage));
         byte[] corruptedFrame=frame.clone(); corruptedFrame[corruptedFrame.length-1]^=1;
         for(byte[] badFrame: List.of(corruptedFrame,java.util.Arrays.copyOf(frame,frame.length+1),
                 java.util.Arrays.copyOf(frame,frame.length-1))) {

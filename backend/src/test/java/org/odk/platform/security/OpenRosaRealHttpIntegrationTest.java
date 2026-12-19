@@ -744,6 +744,8 @@ class OpenRosaRealHttpIntegrationTest {
     }
 
     @Autowired private org.odk.platform.service.SubmissionAttachmentJournal attachmentJournal;
+    @Autowired private org.odk.platform.service.SubmissionAttachmentService attachmentStoreForJournal;
+    @Autowired private org.odk.platform.repository.SubmissionRepository submissionRepositoryForJournal;
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
     @org.springframework.beans.factory.annotation.Value("${odk.storage.submissions-root:uploads/submissions}")
     private String journalStorageRoot;
@@ -816,6 +818,36 @@ class OpenRosaRealHttpIntegrationTest {
         assertNotNull(accepted);
         assertFalse(java.nio.file.Files.exists(accepted.marker()));
         assertArrayEquals(bytes, java.nio.file.Files.readAllBytes(accepted.target()));
+        // Exercise the actual managed AttachmentService, not only the journal
+        // and direct SQL. Synthetic frozen-vector PNG; no explicit media grant
+        // or production intake is implied. A forced outer rollback must remove
+        // both newly written payload and metadata, preserving the prior commit.
+        byte[] png=Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=");
+        String pngName="protected-eabf34e7eeda7903bdbc7ba167526728bb4a0727539079f39df1bb7c01b8ce53.png";
+        var rolledMedia=new java.util.concurrent.atomic.AtomicReference<java.nio.file.Path>();
+        var rolledAttachment=new java.util.concurrent.atomic.AtomicReference<UUID>();
+        tx.executeWithoutResult(status -> {
+            try {
+                var existing=submissionRepositoryForJournal.findById(committedId).orElseThrow();
+                var media=new org.springframework.mock.web.MockMultipartFile(pngName,pngName,"image/png",png);
+                var stored=attachmentStoreForJournal.store(existing,media,xml);
+                rolledMedia.set(java.nio.file.Path.of(stored.getStoragePath()));
+                rolledAttachment.set(stored.getId());
+                assertTrue(java.nio.file.Files.isRegularFile(rolledMedia.get()));
+                assertArrayEquals(png,java.nio.file.Files.readAllBytes(rolledMedia.get()));
+                assertEquals("886eca293713dd0dc77ee8c492c64e81359f6e0286b79d5f6df20c506466d1e2",stored.getContentHash());
+                assertEquals(1,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_attachments WHERE id=?",Integer.class,stored.getId()));
+                status.setRollbackOnly();
+            } catch(java.io.IOException failed) { throw new java.io.UncheckedIOException(failed); }
+        });
+        assertNotNull(rolledMedia.get());
+        assertNotNull(rolledAttachment.get());
+        assertFalse(java.nio.file.Files.exists(rolledMedia.get()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submission_attachments WHERE id=?",Integer.class,rolledAttachment.get()));
+        assertArrayEquals(bytes,java.nio.file.Files.readAllBytes(accepted.target()));
         java.nio.file.Files.createFile(accepted.marker());
         assertTrue(attachmentJournal.recoverOnce() >= 1);
         assertFalse(java.nio.file.Files.exists(accepted.marker()));
