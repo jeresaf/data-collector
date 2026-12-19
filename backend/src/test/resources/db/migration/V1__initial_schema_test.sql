@@ -1286,3 +1286,285 @@ CREATE TABLE attachment_journal_identity (
 INSERT INTO attachment_journal_identity (id, namespace) VALUES (1, RANDOM_UUID());
 CREATE TABLE attachment_journal_locks (bucket INTEGER PRIMARY KEY CHECK (bucket BETWEEN 0 AND 31));
 INSERT INTO attachment_journal_locks (bucket) VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),(28),(29),(30),(31);
+
+-- U06 Package 3: non-authorizing explicit mapping provenance.
+-- No backfill, no issuer, no operational grants.
+CREATE TABLE typed_mapping_explicit_proposals (
+    recommendation_id UUID PRIMARY KEY REFERENCES typed_mapping_review_recommendations(id),
+    manifest_sha256 VARCHAR(64) NOT NULL,
+    manifest_canonical VARCHAR(18000) NOT NULL,
+    recommendation_sha256 VARCHAR(64) NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES users(id),
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE typed_mapping_explicit_endorsements (
+    recommendation_id UUID PRIMARY KEY REFERENCES typed_mapping_explicit_proposals(recommendation_id),
+    manifest_sha256 VARCHAR(64) NOT NULL,
+    recommendation_sha256 VARCHAR(64) NOT NULL,
+    reviewer_id UUID NOT NULL REFERENCES users(id),
+    signer_id UUID NOT NULL REFERENCES users(id),
+    evidence_sha256 VARCHAR(64) NOT NULL,
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (reviewer_id <> signer_id)
+);
+
+-- Non-authorizing consent-evidence records. No consent or grants are backfilled.
+CREATE TABLE typed_mapping_consent_evidence (
+    recommendation_id UUID PRIMARY KEY REFERENCES typed_mapping_explicit_endorsements(recommendation_id),
+    endorsement_sha256 VARCHAR(64) NOT NULL,
+    manifest_sha256 VARCHAR(64) NOT NULL,
+    external_evidence_sha256 VARCHAR(64) NOT NULL,
+    attestor_id UUID NOT NULL REFERENCES users(id),
+    expires_epoch_second BIGINT NOT NULL,
+    evidence_sha256 VARCHAR(64) NOT NULL,
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE typed_mapping_consent_withdrawals (
+    recommendation_id UUID PRIMARY KEY REFERENCES typed_mapping_consent_evidence(recommendation_id),
+    consent_evidence_sha256 VARCHAR(64) NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES users(id),
+    reason VARCHAR(32) NOT NULL CHECK (reason IN ('CONSENT_WITHDRAWN','EVIDENCE_INVALID','SECURITY')),
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-- Explicit-envelope evidence registry, separate from destination-only V1.
+-- Starts empty. No issuer, private key, enrollment API or answer access.
+CREATE TABLE typed_mapping_explicit_grant_registry (
+    grant_id UUID PRIMARY KEY,
+    recommendation_id UUID NOT NULL UNIQUE REFERENCES typed_mapping_explicit_endorsements(recommendation_id),
+    signing_key_id VARCHAR(64) NOT NULL REFERENCES typed_mapping_trust_keys(key_id),
+    canonical_envelope_sha256 VARCHAR(64) NOT NULL,
+    signature_sha256 VARCHAR(64) NOT NULL,
+    registered_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE typed_mapping_explicit_grant_revocations (
+    grant_id UUID PRIMARY KEY REFERENCES typed_mapping_explicit_grant_registry(grant_id),
+    revoked_by UUID NOT NULL REFERENCES users(id),
+    reason VARCHAR(64) NOT NULL CHECK
+        (reason IN ('SECURITY','CONSENT_WITHDRAWN','SCHEMA_DRIFT',
+         'WORK_CANCELLED','SOURCE_CHANGED','SIGNER_REVOKED')),
+    revoked_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-- U06-C1: independent consent verification evidence, not operational authority.
+-- Starts empty; existing external attestations are never promoted.
+CREATE TABLE typed_mapping_verified_consent (
+    recommendation_id UUID PRIMARY KEY REFERENCES typed_mapping_consent_evidence(recommendation_id),
+    project_id UUID NOT NULL REFERENCES projects(id),
+    work_item_id UUID NOT NULL REFERENCES record_work_items(id),
+    source_submission_id UUID NOT NULL REFERENCES submissions(id),
+    target_form_version_id UUID NOT NULL REFERENCES form_versions(id),
+    intended_actor_id UUID NOT NULL REFERENCES app_users(id),
+    manifest_sha256 VARCHAR(64) NOT NULL,
+    attestation_sha256 VARCHAR(64) NOT NULL,
+    subject_reference_sha256 VARCHAR(64) NOT NULL,
+    verification_evidence_sha256 VARCHAR(64) NOT NULL,
+    verifier_reference VARCHAR(128) NOT NULL,
+    verified_epoch_second BIGINT NOT NULL,
+    expires_epoch_second BIGINT NOT NULL,
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_verified_consent_time CHECK (expires_epoch_second > verified_epoch_second),
+    CONSTRAINT ck_verified_consent_independent CHECK (verification_evidence_sha256 <> attestation_sha256),
+    CONSTRAINT ck_verified_consent_hash_lengths CHECK (
+        LENGTH(manifest_sha256)=64 AND LENGTH(attestation_sha256)=64
+        AND LENGTH(subject_reference_sha256)=64 AND LENGTH(verification_evidence_sha256)=64),
+    CONSTRAINT uq_verified_consent_evidence UNIQUE (recommendation_id, verification_evidence_sha256)
+);
+CREATE TABLE typed_mapping_verified_consent_withdrawals (
+    recommendation_id UUID PRIMARY KEY,
+    verification_evidence_sha256 VARCHAR(64) NOT NULL,
+    recorded_by UUID NOT NULL REFERENCES users(id),
+    reason VARCHAR(32) NOT NULL CHECK (reason IN ('CONSENT_WITHDRAWN','EVIDENCE_INVALID','SECURITY')),
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_verified_consent_withdrawal FOREIGN KEY (recommendation_id, verification_evidence_sha256)
+        REFERENCES typed_mapping_verified_consent(recommendation_id, verification_evidence_sha256)
+);
+CREATE INDEX idx_verified_consent_project_work ON typed_mapping_verified_consent(project_id, work_item_id);
+
+
+-- U06-C2: empty single-use evidence-consumption ledger.
+-- No operational grant, consumption writer, delivery API or backfill is installed.
+ALTER TABLE typed_mapping_explicit_grant_registry
+    ADD CONSTRAINT uq_explicit_consumption_envelope UNIQUE
+    (grant_id, recommendation_id, canonical_envelope_sha256, signature_sha256);
+ALTER TABLE typed_mapping_verified_consent
+    ADD CONSTRAINT uq_explicit_consumption_consent UNIQUE
+    (recommendation_id, project_id, work_item_id, intended_actor_id, verification_evidence_sha256);
+
+CREATE TABLE typed_mapping_explicit_consumptions (
+    grant_id UUID PRIMARY KEY,
+    recommendation_id UUID NOT NULL UNIQUE,
+    project_id UUID NOT NULL,
+    work_item_id UUID NOT NULL,
+    intended_actor_id UUID NOT NULL,
+    canonical_envelope_sha256 VARCHAR(64) NOT NULL,
+    signature_sha256 VARCHAR(64) NOT NULL,
+    verification_evidence_sha256 VARCHAR(64) NOT NULL,
+    request_id UUID NOT NULL UNIQUE,
+    receipt_id UUID NOT NULL UNIQUE,
+    consumed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_explicit_consumption_envelope FOREIGN KEY
+        (grant_id, recommendation_id, canonical_envelope_sha256, signature_sha256)
+        REFERENCES typed_mapping_explicit_grant_registry
+        (grant_id, recommendation_id, canonical_envelope_sha256, signature_sha256),
+    CONSTRAINT fk_explicit_consumption_consent FOREIGN KEY
+        (recommendation_id, project_id, work_item_id, intended_actor_id, verification_evidence_sha256)
+        REFERENCES typed_mapping_verified_consent
+        (recommendation_id, project_id, work_item_id, intended_actor_id, verification_evidence_sha256),
+    CONSTRAINT ck_explicit_consumption_hash_lengths CHECK
+        (LENGTH(canonical_envelope_sha256)=64 AND LENGTH(signature_sha256)=64
+         AND LENGTH(verification_evidence_sha256)=64)
+);
+CREATE INDEX idx_explicit_consumption_project_work
+    ON typed_mapping_explicit_consumptions(project_id, work_item_id);
+
+-- Empty evidence-only registry; no V1 promotion or answer delivery.
+CREATE TABLE typed_mapping_consent_bound_registry (
+    grant_id UUID PRIMARY KEY,
+    recommendation_id UUID NOT NULL UNIQUE,
+    project_id UUID NOT NULL,
+    work_item_id UUID NOT NULL,
+    intended_actor_id UUID NOT NULL,
+    signing_key_id VARCHAR(64) NOT NULL REFERENCES typed_mapping_trust_keys(key_id),
+    verification_evidence_sha256 VARCHAR(64) NOT NULL,
+    canonical_envelope_sha256 VARCHAR(64) NOT NULL,
+    signature_sha256 VARCHAR(64) NOT NULL,
+    registered_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_v2_verified_consent FOREIGN KEY
+        (recommendation_id, project_id, work_item_id, intended_actor_id, verification_evidence_sha256)
+        REFERENCES typed_mapping_verified_consent
+        (recommendation_id, project_id, work_item_id, intended_actor_id, verification_evidence_sha256),
+    CONSTRAINT ck_v2_hash_lengths CHECK
+        (LENGTH(verification_evidence_sha256)=64 AND LENGTH(canonical_envelope_sha256)=64
+         AND LENGTH(signature_sha256)=64)
+);
+
+-- Internal evidence consumption only. No answer delivery or V1 promotion.
+CREATE TABLE typed_mapping_consent_bound_consumptions (
+    grant_id UUID PRIMARY KEY REFERENCES typed_mapping_consent_bound_registry(grant_id),
+    recommendation_id UUID NOT NULL UNIQUE REFERENCES typed_mapping_verified_consent(recommendation_id),
+    request_id UUID NOT NULL UNIQUE,
+    receipt_id UUID NOT NULL UNIQUE,
+    consumed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Bind the consumed recommendation to the exact registered V2 grant.
+ALTER TABLE typed_mapping_consent_bound_registry
+    ADD CONSTRAINT uq_v2_consumption_scope UNIQUE (grant_id, recommendation_id);
+ALTER TABLE typed_mapping_consent_bound_consumptions
+    ADD CONSTRAINT fk_v2_consumption_scope FOREIGN KEY (grant_id, recommendation_id)
+    REFERENCES typed_mapping_consent_bound_registry(grant_id, recommendation_id);
+
+-- Shared replay barrier for V1 and V2. Existing conflicting history must
+-- fail migration rather than silently discard a consumption record.
+CREATE TABLE typed_mapping_consumption_claims (
+    request_id UUID PRIMARY KEY,
+    recommendation_id UUID NOT NULL UNIQUE,
+    grant_id UUID NOT NULL UNIQUE,
+    receipt_id UUID NOT NULL UNIQUE,
+    protocol VARCHAR(2) NOT NULL CHECK (protocol IN ('V1', 'V2')),
+    CONSTRAINT uq_mapping_claim_scope UNIQUE
+        (request_id, recommendation_id, grant_id, receipt_id, protocol)
+);
+
+INSERT INTO typed_mapping_consumption_claims
+    (request_id, recommendation_id, grant_id, receipt_id, protocol)
+SELECT request_id, recommendation_id, grant_id, receipt_id, 'V1'
+FROM typed_mapping_explicit_consumptions
+UNION ALL
+SELECT request_id, recommendation_id, grant_id, receipt_id, 'V2'
+FROM typed_mapping_consent_bound_consumptions;
+
+ALTER TABLE typed_mapping_explicit_consumptions
+    ADD COLUMN claim_protocol VARCHAR(2) NOT NULL DEFAULT 'V1' CHECK (claim_protocol = 'V1');
+ALTER TABLE typed_mapping_explicit_consumptions
+    ADD CONSTRAINT fk_v1_consumption_claim
+    FOREIGN KEY (request_id, recommendation_id, grant_id, receipt_id, claim_protocol)
+    REFERENCES typed_mapping_consumption_claims
+    (request_id, recommendation_id, grant_id, receipt_id, protocol);
+
+ALTER TABLE typed_mapping_consent_bound_consumptions
+    ADD COLUMN claim_protocol VARCHAR(2) NOT NULL DEFAULT 'V2' CHECK (claim_protocol = 'V2');
+ALTER TABLE typed_mapping_consent_bound_consumptions
+    ADD CONSTRAINT fk_v2_consumption_claim
+    FOREIGN KEY (request_id, recommendation_id, grant_id, receipt_id, claim_protocol)
+    REFERENCES typed_mapping_consumption_claims
+    (request_id, recommendation_id, grant_id, receipt_id, protocol);
+
+-- Evidence only: no key activation, no backfill.
+CREATE TABLE typed_mapping_custody_challenges (
+    nonce VARCHAR(64) PRIMARY KEY CHECK (LENGTH(nonce)=64),
+    request_id UUID NOT NULL REFERENCES typed_mapping_key_ceremony_commitments(request_id),
+    challenge_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(challenge_sha256)=64),
+    issued_epoch_second BIGINT NOT NULL,
+    expires_epoch_second BIGINT NOT NULL,
+    CHECK (issued_epoch_second > 0 AND expires_epoch_second > issued_epoch_second
+           AND expires_epoch_second - issued_epoch_second <= 300),
+    UNIQUE (nonce, request_id)
+);
+CREATE INDEX idx_custody_challenge_request ON typed_mapping_custody_challenges(request_id);
+CREATE TABLE typed_mapping_custody_possessions (
+    request_id UUID PRIMARY KEY,
+    nonce VARCHAR(64) NOT NULL UNIQUE,
+    signature_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(signature_sha256)=64),
+    verified_epoch_second BIGINT NOT NULL CHECK (verified_epoch_second > 0),
+    FOREIGN KEY (nonce, request_id) REFERENCES typed_mapping_custody_challenges(nonce, request_id)
+);
+
+-- Independent custody attestation evidence only; no trusted key backfill.
+CREATE TABLE typed_mapping_custody_attestations (
+    request_id UUID PRIMARY KEY REFERENCES typed_mapping_custody_possessions(request_id),
+    attestation_sha256 VARCHAR(64) NOT NULL UNIQUE CHECK (LENGTH(attestation_sha256)=64),
+    verifier_key_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(verifier_key_sha256)=64),
+    signature_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(signature_sha256)=64),
+    provider_reference VARCHAR(128) NOT NULL,
+    policy_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(policy_sha256)=64),
+    verification_evidence_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(verification_evidence_sha256)=64),
+    verified_epoch_second BIGINT NOT NULL,
+    expires_epoch_second BIGINT NOT NULL,
+    CHECK (verified_epoch_second > 0 AND expires_epoch_second > verified_epoch_second
+           AND expires_epoch_second - verified_epoch_second <= 86400)
+);
+
+-- Activation audit structure. The current rehearsal always rolls back all writes.
+-- No operational activation, backfill or authority is introduced.
+ALTER TABLE typed_mapping_key_enrollment_requests
+    ADD CONSTRAINT uq_custody_enrollment_project UNIQUE (id,project_id);
+ALTER TABLE typed_mapping_custody_attestations
+    ADD CONSTRAINT uq_custody_attestation_request_digest UNIQUE (request_id,attestation_sha256);
+CREATE TABLE typed_mapping_key_activation_audit (
+    request_id UUID PRIMARY KEY REFERENCES typed_mapping_custody_attestations(request_id),
+    project_id UUID NOT NULL REFERENCES projects(id),
+    key_id VARCHAR(64) NOT NULL UNIQUE REFERENCES typed_mapping_trust_keys(key_id),
+    predecessor_key_id VARCHAR(64) REFERENCES typed_mapping_trust_keys(key_id),
+    witness_user_id UUID NOT NULL REFERENCES users(id),
+    activation_kind VARCHAR(32) NOT NULL CHECK (activation_kind IN
+        ('NEW_PROJECT_PILOT','ROTATION_REVIEW','COMPROMISE_REPLACEMENT')),
+    attestation_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(attestation_sha256)=64),
+    activated_epoch_second BIGINT NOT NULL CHECK (activated_epoch_second > 0),
+    FOREIGN KEY (request_id,project_id) REFERENCES typed_mapping_key_enrollment_requests(id,project_id),
+    FOREIGN KEY (request_id,attestation_sha256) REFERENCES typed_mapping_custody_attestations(request_id,attestation_sha256),
+    FOREIGN KEY (project_id,key_id) REFERENCES typed_mapping_trust_keys(project_id,key_id),
+    FOREIGN KEY (project_id,predecessor_key_id) REFERENCES typed_mapping_trust_keys(project_id,key_id),
+    CHECK ((activation_kind='NEW_PROJECT_PILOT' AND predecessor_key_id IS NULL)
+        OR (activation_kind<>'NEW_PROJECT_PILOT' AND predecessor_key_id IS NOT NULL
+            AND predecessor_key_id<>key_id))
+);
+
+-- Empty immutable completion evidence. No backfill or operational acceptance.
+CREATE TABLE typed_mapping_v2_completion_evidence (
+    receipt_id UUID PRIMARY KEY,
+    request_id UUID NOT NULL UNIQUE,
+    recommendation_id UUID NOT NULL UNIQUE,
+    grant_id UUID NOT NULL UNIQUE,
+    claim_protocol VARCHAR(2) NOT NULL DEFAULT 'V2' CHECK (claim_protocol='V2'),
+    attempt_id UUID NOT NULL UNIQUE REFERENCES protected_submission_attempts(attempt_id),
+    work_item_id UUID NOT NULL UNIQUE REFERENCES record_work_items(id),
+    child_submission_id UUID NOT NULL UNIQUE REFERENCES submissions(id),
+    wire_sha256 VARCHAR(64) NOT NULL CHECK (LENGTH(wire_sha256)=64),
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (request_id,recommendation_id,grant_id,receipt_id,claim_protocol)
+        REFERENCES typed_mapping_consumption_claims(request_id,recommendation_id,grant_id,receipt_id,protocol)
+);

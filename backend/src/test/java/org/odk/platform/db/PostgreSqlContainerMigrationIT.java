@@ -103,6 +103,79 @@ class PostgreSqlContainerMigrationIT {
     String submissionsRoot;
 
     @Test
+    void explicitCompletionMigrationInstallsEmptyAppendOnlyEvidence() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_v2_completion_evidence'
+                  AND constraint_type='FOREIGN KEY'
+                """,Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN
+                ('mapping_v2_completion_append_only','mapping_v2_completion_no_truncate')
+                """,Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence",Integer.class)).isZero();
+    }
+
+    @Test
+    void activationAuditMigrationInstallsScopedAppendOnlyBoundary() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_key_activation_audit'
+                  AND constraint_type='FOREIGN KEY'
+                """,Integer.class)).isEqualTo(9);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN
+                ('mapping_key_activation_audit_append_only','mapping_key_activation_audit_no_truncate')
+                """,Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_activation_audit",Integer.class)).isZero();
+    }
+
+    @Test
+    void custodyAttestationMigrationInstallsIndependentEvidenceBoundary() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                """, Integer.class)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger
+                WHERE NOT tgisinternal AND tgname IN
+                ('mapping_custody_attestation_append_only','mapping_custody_attestation_no_truncate')
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                  AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY','UNIQUE')
+                """, Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_attestations'
+                  AND constraint_type='UNIQUE' AND constraint_name='uq_custody_attestation_request_digest'
+                """, Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void custodyPossessionMigrationInstallsReplayAndAppendOnlyBoundaries() {
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema='public' AND table_name IN
+                ('typed_mapping_custody_challenges','typed_mapping_custody_possessions')
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM pg_trigger
+                WHERE NOT tgisinternal AND tgname IN
+                ('mapping_custody_challenge_append_only','mapping_custody_challenge_no_truncate',
+                 'mapping_custody_possession_append_only','mapping_custody_possession_no_truncate')
+                """, Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema='public' AND table_name='typed_mapping_custody_possessions'
+                  AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY','UNIQUE')
+                """, Integer.class)).isEqualTo(3);
+    }
+
+    @Test
     void u08JournalRecoveryWaitsForLiveWriterBeforeRollback(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         var journal = new org.odk.platform.service.SubmissionAttachmentJournal(jdbcTemplate, transactionManager);
@@ -501,7 +574,8 @@ class PostgreSqlContainerMigrationIT {
                         Integer waiting = jdbcTemplate.queryForObject("""
                                 SELECT COUNT(*) FROM pg_stat_activity
                                  WHERE wait_event_type='Lock'
-                                   AND query LIKE '%UPDATE project_members%'
+                                   AND (query LIKE '%projects%'
+                                        OR query LIKE '%UPDATE project_members%')
                                 """, Integer.class);
                         blocked = waiting != null && waiting > 0;
                         if (!blocked) {
@@ -509,7 +583,7 @@ class PostgreSqlContainerMigrationIT {
                         }
                     }
                     org.junit.jupiter.api.Assertions.assertTrue(blocked,
-                            "Spring-managed membership removal should wait for publication lock");
+                            "Spring-managed membership removal should wait for publication's project/permission lock");
                     publishing.commit();
                     org.junit.jupiter.api.Assertions.assertTrue(
                             revoker.get(15, java.util.concurrent.TimeUnit.SECONDS));

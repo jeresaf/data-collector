@@ -37,8 +37,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true"}
+    properties = {"odk.test.m2-real-http=true", "odk.protected-attempts.enabled=true", "odk.protected-amendments.enabled=true", "odk.attachment-journal.enabled=true", "odk.custody.rotation-rehearsal.enabled=true", "odk.custody.explicit-attempt-rehearsal.enabled=true", "odk.custody.explicit-acceptance-rehearsal.enabled=true"}
 )
+@org.springframework.context.annotation.Import(OpenRosaRealHttpIntegrationTest.SyntheticCompletionController.class)
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -61,6 +62,8 @@ class OpenRosaRealHttpIntegrationTest {
                   <meta><instanceID/></meta><name/>
                 </data>
               </instance>
+              <bind nodeset="/data/name" type="string"/>
+              <bind nodeset="/data/meta/instanceID" type="string"/>
             </model>
           </h:head>
           <h:body>
@@ -74,6 +77,155 @@ class OpenRosaRealHttpIntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private org.odk.platform.security.JwtService jwtService;
     @Autowired private org.odk.platform.service.ServerOwnedMappingGrantRegistry typedGrantRegistry;
+    @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationContextService explicitAuthorizationContext;
+    @Autowired private org.odk.platform.service.ExplicitMappingAuthorizationRegistry explicitAuthorizationRegistry;
+    @Autowired private org.odk.platform.service.ExplicitMappingEvidenceRegistrationService explicitRegistration;
+    @Autowired private org.odk.platform.service.ExplicitMappingConsentBoundRegistrationService v2Registration;
+    @Autowired private org.odk.platform.service.ExplicitMappingConsentBoundConsumptionService v2Consumption;
+    @Autowired private org.odk.platform.service.ExplicitMappingVerifiedConsentLedger verifiedConsent;
+    @Autowired private org.odk.platform.service.ExplicitMappingConsumptionService explicitConsumption;
+    @Autowired private org.odk.platform.service.ExplicitMappingMobileScopeService mobileScope;
+    @Autowired private org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService mobileSignature;
+    @Autowired private org.odk.platform.service.OpenRosaSubmissionService explicitAcceptance;
+    @Autowired private SyntheticCompletionController syntheticCompletionHttp;
+
+    // Test classpath only: no production route or configuration switch.
+    @org.springframework.boot.test.context.TestComponent
+    @org.springframework.web.bind.annotation.RestController
+    static class SyntheticCompletionController {
+        record Fixture(UUID project, UUID work,
+                org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+                org.odk.platform.service.ExplicitMappingConsumptionService.Receipt receipt,
+                UUID attempt, String deliveryCommitment, java.util.Map<String,String> expected) {}
+        private final java.util.concurrent.ConcurrentMap<UUID,Fixture> fixtures =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<UUID> delayedVerifiedResponses =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<UUID> delayedAcceptanceResponses =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<UUID> awaitingInterruptedIngress =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
+        @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
+
+        // Disposable synthetic fixture only. No production controller or commit
+        // switch exists. Resolve all authorization material from the registered
+        // fixture, not from the multipart body or caller-supplied envelope.
+        @org.springframework.web.bind.annotation.PostMapping(
+                value="/v1/projects/{project}/u06-synthetic-acceptance/{work}",
+                consumes="multipart/form-data")
+        public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> submit(
+                @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
+                @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
+                @org.springframework.web.bind.annotation.RequestHeader("X-DataCollector-Attempt-Id") UUID attempt,
+                @org.springframework.web.bind.annotation.RequestHeader("X-U06-Synthetic-Receipt-Id") UUID receipt,
+                @org.springframework.web.bind.annotation.RequestHeader(value="X-U06-Synthetic-Delay-Acceptance", required=false)
+                        String delayAcceptance,
+                org.springframework.web.multipart.MultipartHttpServletRequest request) {
+            var fixture = fixtures.get(work);
+            var denied = java.util.Map.<String,Object>of("state","BLOCKED_SYNTHETIC_ACCEPTANCE",
+                    "canSubmit",false,"canReadHistoricalAnswers",false);
+            var parts = request.getMultiFileMap();
+            if (fixture==null || !fixture.project().equals(project) ||
+                    awaitingInterruptedIngress.contains(work) ||
+                    !fixture.attempt().equals(attempt) || !fixture.receipt().receiptId().equals(receipt) ||
+                    !request.getParameterMap().isEmpty() ||
+                    parts.size()!=1 || parts.get("xml_submission_file")==null ||
+                    parts.get("xml_submission_file").size()!=1)
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            var transaction = new org.springframework.transaction.support.TransactionTemplate(transactions);
+            transaction.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+            var result = transaction.execute(tx -> {
+                var target = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(acceptance);
+                org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence evidence =
+                        org.springframework.test.util.ReflectionTestUtils.invokeMethod(target,
+                                "exerciseExplicitAcceptanceInTransaction",project,work,fixture.envelope(),
+                                fixture.receipt(),attempt,fixture.deliveryCommitment(),parts);
+                if (evidence==null || !"MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY".equals(evidence.state())
+                        || evidence.canSubmit() || evidence.canReadHistoricalAnswers()) {
+                    tx.setRollbackOnly();
+                    return false;
+                }
+                return true;
+            });
+            if (!Boolean.TRUE.equals(result))
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            // TransactionTemplate has returned: persistence is already
+            // committed. Delay only the successful synthetic acknowledgement.
+            if ("once".equals(delayAcceptance) && delayedAcceptanceResponses.add(work)) {
+                try { Thread.sleep(25_000); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Synthetic acceptance delay interrupted");
+                }
+            }
+            return org.springframework.http.ResponseEntity.ok()
+                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(java.util.Map.<String,Object>of(
+                            "state","MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY",
+                            "canSubmit",false,"canReadHistoricalAnswers",false));
+        }
+        boolean verifiedResponseWasDelayed(UUID work) { return delayedVerifiedResponses.contains(work); }
+        void register(Fixture fixture) {
+            if (fixtures.putIfAbsent(fixture.work(),fixture)!=null)
+                throw new IllegalStateException("Duplicate synthetic fixture");
+        }
+        boolean acceptanceResponseWasDelayed(UUID work) { return delayedAcceptanceResponses.contains(work); }
+        void armInterruptedIngress(UUID work) {
+            if (!fixtures.containsKey(work) || !awaitingInterruptedIngress.add(work))
+                throw new IllegalStateException("Synthetic ingress barrier could not be armed");
+        }
+        void releaseInterruptedIngress(UUID work) {
+            if (!awaitingInterruptedIngress.remove(work))
+                throw new IllegalStateException("Synthetic ingress barrier was not armed");
+        }
+        void remove(UUID work) {
+            fixtures.remove(work);
+            delayedVerifiedResponses.remove(work);
+            delayedAcceptanceResponses.remove(work);
+            awaitingInterruptedIngress.remove(work);
+        }
+        @org.springframework.web.bind.annotation.PostMapping(
+                "/v1/projects/{project}/u06-synthetic-completion/{work}")
+        public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> inspect(
+                @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
+                @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
+                @org.springframework.web.bind.annotation.RequestBody java.util.Map<String,String> request,
+                @org.springframework.web.bind.annotation.RequestHeader(value="X-U06-Synthetic-Delay-Response", required=false)
+                        String delayResponse) {
+            var fixture = fixtures.get(work);
+            var response = java.util.Map.<String,Object>of("state","BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                    "canSubmit",false,"canReadHistoricalAnswers",false);
+            if (fixture==null || !fixture.project().equals(project) || !fixture.expected().equals(request))
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(response);
+            var result = acceptance.recoverExplicitCompletionV2(project,work,fixture.envelope(),
+                    fixture.receipt(),fixture.attempt());
+            // Only the disposable bridge can request one delayed positive
+            // response. The recovery transaction has already completed.
+            if ("once".equals(delayResponse) &&
+                    System.getProperty("u06.synthetic.device.bridge")!=null &&
+                    "MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(result.state()) &&
+                    delayedVerifiedResponses.add(work)) {
+                try { Thread.sleep(25_000); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Synthetic delay interrupted");
+                }
+            }
+            return org.springframework.http.ResponseEntity
+                    .status("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(result.state())?200:409)
+                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(java.util.Map.<String,Object>of("state",result.state(),"canSubmit",false,
+                            "canReadHistoricalAnswers",false));
+        }
+    }
+
+    @Autowired private org.odk.platform.service.ExplicitMappingCustodyPossessionLedger custodyPossession;
+    @Autowired private org.odk.platform.service.ExplicitMappingTrustActivationRehearsal activationRehearsal;
     @Autowired private org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
     private HttpClient client;
     private String authorization;
@@ -527,6 +679,12 @@ class OpenRosaRealHttpIntegrationTest {
             .replace("version=\"1\"", "version=\"2\"")
             .replace("<meta><instanceID/></meta><name/>",
                     "<meta><instanceID/><deprecatedID/></meta><name/><followUpNote/>")
+            // The native package validator requires an explicitly typed blank
+            // instanceID/deprecatedID and typed optional scalar leaves. These
+            // are protocol fields, not authorized historical mapping rules.
+            .replace("</model>",
+                    "<bind nodeset=\"/data/meta/deprecatedID\" type=\"string\"/>"
+                    + "<bind nodeset=\"/data/followUpNote\" type=\"string\"/></model>")
             .replace("</h:body>",
                     "<input ref=\"/data/followUpNote\"><label>Visit notes</label></input></h:body>");
         jdbcTemplate.update("""
@@ -586,6 +744,8 @@ class OpenRosaRealHttpIntegrationTest {
     }
 
     @Autowired private org.odk.platform.service.SubmissionAttachmentJournal attachmentJournal;
+    @Autowired private org.odk.platform.service.SubmissionAttachmentService attachmentStoreForJournal;
+    @Autowired private org.odk.platform.repository.SubmissionRepository submissionRepositoryForJournal;
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
     @org.springframework.beans.factory.annotation.Value("${odk.storage.submissions-root:uploads/submissions}")
     private String journalStorageRoot;
@@ -658,6 +818,36 @@ class OpenRosaRealHttpIntegrationTest {
         assertNotNull(accepted);
         assertFalse(java.nio.file.Files.exists(accepted.marker()));
         assertArrayEquals(bytes, java.nio.file.Files.readAllBytes(accepted.target()));
+        // Exercise the actual managed AttachmentService, not only the journal
+        // and direct SQL. Synthetic frozen-vector PNG; no explicit media grant
+        // or production intake is implied. A forced outer rollback must remove
+        // both newly written payload and metadata, preserving the prior commit.
+        byte[] png=Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=");
+        String pngName="protected-eabf34e7eeda7903bdbc7ba167526728bb4a0727539079f39df1bb7c01b8ce53.png";
+        var rolledMedia=new java.util.concurrent.atomic.AtomicReference<java.nio.file.Path>();
+        var rolledAttachment=new java.util.concurrent.atomic.AtomicReference<UUID>();
+        tx.executeWithoutResult(status -> {
+            try {
+                var existing=submissionRepositoryForJournal.findById(committedId).orElseThrow();
+                var media=new org.springframework.mock.web.MockMultipartFile(pngName,pngName,"image/png",png);
+                var stored=attachmentStoreForJournal.store(existing,media,xml);
+                rolledMedia.set(java.nio.file.Path.of(stored.getStoragePath()));
+                rolledAttachment.set(stored.getId());
+                assertTrue(java.nio.file.Files.isRegularFile(rolledMedia.get()));
+                assertArrayEquals(png,java.nio.file.Files.readAllBytes(rolledMedia.get()));
+                assertEquals("886eca293713dd0dc77ee8c492c64e81359f6e0286b79d5f6df20c506466d1e2",stored.getContentHash());
+                assertEquals(1,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_attachments WHERE id=?",Integer.class,stored.getId()));
+                status.setRollbackOnly();
+            } catch(java.io.IOException failed) { throw new java.io.UncheckedIOException(failed); }
+        });
+        assertNotNull(rolledMedia.get());
+        assertNotNull(rolledAttachment.get());
+        assertFalse(java.nio.file.Files.exists(rolledMedia.get()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submission_attachments WHERE id=?",Integer.class,rolledAttachment.get()));
+        assertArrayEquals(bytes,java.nio.file.Files.readAllBytes(accepted.target()));
         java.nio.file.Files.createFile(accepted.marker());
         assertTrue(attachmentJournal.recoverOnce() >= 1);
         assertFalse(java.nio.file.Files.exists(accepted.marker()));
@@ -2330,6 +2520,1882 @@ class OpenRosaRealHttpIntegrationTest {
         assertTrue(noIssue.statusCode() == 404 || noIssue.statusCode() == 405);
     }
 
+    // Direct invocation of this internal service has no servlet request
+    // security context. Use the real JWT authentication filter with the
+    // fixture's actual signed token, and restore the caller's context even
+    // on denial. Do not fabricate a privileged principal or bypass policy.
+    private org.odk.platform.service.ExplicitMappingAuthorizationContextService.Candidate
+            inspectExplicitAuthorizationAsWebUser(UUID project, UUID work, UUID recommendation,
+                    String auth, org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope scope)
+                    throws Exception {
+        return withWebAuthentication(auth, () -> explicitAuthorizationContext.inspect(
+                project, work, recommendation, auth, scope));
+    }
+
+    private <T> T withMobileAuthentication(String auth, java.util.function.Supplier<T> operation)
+            throws Exception {
+        var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        var request = new org.springframework.mock.web.MockHttpServletRequest("GET", "/v1/mobile-scope-test");
+        request.addHeader("Authorization", auth);
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+        var result = new java.util.concurrent.atomic.AtomicReference<T>();
+        try {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(
+                    org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
+            new OpenRosaBasicAuthFilter((UserDetailsServiceImpl) userDetailsService, passwordEncoder)
+                    .doFilter(request, response, (req, res) -> result.set(operation.get()));
+            return java.util.Objects.requireNonNull(result.get());
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
+        }
+    }
+
+    private <T> T withWebAuthentication(String auth, java.util.function.Supplier<T> operation)
+            throws Exception {
+        var previous = org.springframework.security.core.context.SecurityContextHolder.getContext();
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        if (auth != null) request.addHeader("Authorization", auth);
+        var response = new org.springframework.mock.web.MockHttpServletResponse();
+        var result = new java.util.concurrent.atomic.AtomicReference<T>();
+        try {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(
+                    org.springframework.security.core.context.SecurityContextHolder.createEmptyContext());
+            new JwtAuthenticationFilter(jwtService, userDetailsService).doFilter(request, response,
+                    (req, res) -> result.set(operation.get()));
+            return java.util.Objects.requireNonNull(result.get(), "Internal inspection did not execute");
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.setContext(previous);
+        }
+    }
+
+    @Test
+    void u06ExplicitInspectionReusesIndependentReviewerAndExactScope() throws Exception {
+        exerciseExplicitConsumption(false, false, false);
+    }
+
+    @Test
+    void u06CommittedMobileV2ConsumptionExcludesCompetingV1() throws Exception {
+        exerciseExplicitConsumption(true, false, false);
+    }
+
+    @Test
+    void u06CommittedConsentWithdrawalExcludesCompetingMobileV2() throws Exception {
+        exerciseExplicitConsumption(false, true, false);
+    }
+
+    @Test
+    void u06CommittedKeyRevocationExcludesCompetingMobileV2() throws Exception {
+        exerciseExplicitConsumption(false, false, true);
+    }
+
+    @Test
+    void u06SyntheticCommittedExplicitAmendmentRecoversAfterLostAcknowledgement() throws Exception {
+        exerciseExplicitConsumption(true,false,false,true);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
+                                             boolean keyRevocationWins) throws Exception {
+        exerciseExplicitConsumption(mobileWins,withdrawalWins,keyRevocationWins,false);
+    }
+
+    /** Test-only native-device handshake. Only synthetic metadata/digests
+     * cross the runner bridge. The actual package reaches the backend solely
+     * through the authenticated exact multipart acceptance endpoint. */
+    private void exerciseNativeExplicitDeviceBridge(
+            org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope envelope,
+            org.odk.platform.service.ExplicitMappingConsumptionService.Receipt receipt,
+            java.security.PublicKey publicKey, UUID attemptId, String deliveryCommitment) throws Exception {
+        var dir = java.nio.file.Path.of(java.util.Objects.requireNonNull(
+                System.getProperty("u06.synthetic.device.bridge")));
+        assertTrue(java.nio.file.Files.isDirectory(dir));
+        System.out.println("U06_NATIVE_BACKEND_PHASE START");
+        var mapping = envelope.scope().mapping();
+        var identity = mapping.identity();
+        UUID work = identity.workId();
+        assertEquals(TEST_PROJECT_ID, identity.projectId());
+        assertEquals("synthetic-test-only", envelope.scope().consent().verifierReference());
+        assertEquals("MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID,work,envelope,receipt)).state());
+        String sourceXForm = jdbcTemplate.queryForObject("""
+                SELECT fv.xml_content FROM form_versions fv JOIN submissions s
+                ON s.form_version_id=fv.id WHERE s.id=?
+                """, String.class, identity.sourceSubmissionId());
+        String targetXForm = jdbcTemplate.queryForObject(
+                "SELECT xml_content FROM form_versions WHERE id=?",String.class,identity.targetFormVersionId());
+        String original = jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                String.class, identity.sourceSubmissionId());
+        assertEquals(m3Xml("1",identity.sourceInstanceId(),null,"M3D4B2B NONDISCLOSABLE TEST ANSWER"),original);
+        assertEquals(identity.sourceXmlSha256(), nativeFixtureSha(original.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(identity.sourceXFormSha256(), nativeFixtureSha(sourceXForm.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(identity.targetXFormSha256(), nativeFixtureSha(targetXForm.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(1,mapping.manifest().rules().size());
+        assertEquals("/data/name",mapping.manifest().rules().get(0).sourcePath());
+        assertEquals("/data/name",mapping.manifest().rules().get(0).targetPath());
+        assertEquals("TEXT",mapping.manifest().rules().get(0).type().name());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var fixture = mapper.createObjectNode();
+        fixture.put("mode","NATIVE_XML_ONLY");
+        fixture.put("port",port);
+        fixture.put("project",TEST_PROJECT_ID.toString());
+        fixture.put("work",work.toString());
+        fixture.put("source",identity.sourceSubmissionId().toString());
+        fixture.put("target",identity.targetFormVersionId().toString());
+        fixture.put("sourceInstance",identity.sourceInstanceId());
+        fixture.put("sourceXmlSha256",identity.sourceXmlSha256());
+        fixture.put("sourceXFormSha256",identity.sourceXFormSha256());
+        fixture.put("targetXFormSha256",identity.targetXFormSha256());
+        fixture.put("sourceXForm",sourceXForm);
+        fixture.put("targetXForm",targetXForm);
+        fixture.put("formId",TEST_FORM_XMLNS);
+        fixture.put("targetVersion","2");
+        fixture.put("actor",mapping.intendedActorId().toString());
+        fixture.put("grant",identity.grantId().toString());
+        fixture.put("recommendation",identity.recommendationId().toString());
+        fixture.put("reviewer",identity.originalReviewerId().toString());
+        fixture.put("signer",identity.finalSignerId().toString());
+        fixture.put("recommendationSha256",identity.recommendationEvidenceSha256());
+        fixture.put("signingKeyId",identity.signingKeyId());
+        fixture.put("issuedAt",identity.issuedAt().getEpochSecond());
+        fixture.put("notBefore",identity.notBefore().getEpochSecond());
+        fixture.put("expiresAt",identity.expiresAt().getEpochSecond());
+        fixture.put("endorsementSha256",mapping.endorsementSha256());
+        fixture.put("consentEvidenceSha256",mapping.consentEvidenceSha256());
+        fixture.put("consentExpiresAt",mapping.consentExpiresAt().getEpochSecond());
+        var consent = envelope.scope().consent();
+        fixture.put("subjectReferenceSha256",consent.subjectReferenceSha256());
+        fixture.put("verificationEvidenceSha256",consent.verificationEvidenceSha256());
+        fixture.put("verifierReference",consent.verifierReference());
+        fixture.put("consentVerifiedAt",consent.verifiedAt().getEpochSecond());
+        fixture.put("consentBindingExpiresAt",consent.expiresAt().getEpochSecond());
+        fixture.put("signature",envelope.signatureBase64Url());
+        fixture.put("publicKey",Base64.getEncoder().encodeToString(publicKey.getEncoded()));
+        String envelopeSha = nativeFixtureSha(
+                org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(envelope.scope()));
+        String signatureSha = nativeFixtureSha(Base64.getUrlDecoder().decode(envelope.signatureBase64Url()));
+        fixture.put("envelopeSha256",envelopeSha);
+        fixture.put("signatureSha256",signatureSha);
+        fixture.put("receiptId",receipt.receiptId().toString());
+        fixture.put("requestId",receipt.requestId().toString());
+        fixture.put("attemptId",attemptId.toString());
+        fixture.put("deliveryCommitment",deliveryCommitment);
+        fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+        assertFalse(fixture.toString().contains("NONDISCLOSABLE TEST ANSWER"));
+        assertFalse(fixture.toString().contains("synthetic edited answer"));
+        nativeBridgePublish(dir,"fixture.json",fixture.toString());
+        System.out.println("U06_NATIVE_BACKEND_PHASE FIXTURE_READY");
+        // A device stage uses the genuine vault to choose its reserved instance
+        // and computes byte inventory. Do not receive XML or trust a proposed
+        // wire hash: independently frame all signed identity and inventory fields.
+        var proposalPath = dir.resolve("proposal.json");
+        long deadline = System.nanoTime()+Duration.ofMinutes(3).toNanos();
+        while (!java.nio.file.Files.isRegularFile(proposalPath) && System.nanoTime()<deadline) Thread.sleep(100);
+        assertTrue(java.nio.file.Files.isRegularFile(proposalPath),"Native device proposal missing");
+        assertTrue(java.nio.file.Files.size(proposalPath)<=4096);
+        var proposal = mapper.readTree(java.nio.file.Files.readString(proposalPath));
+        var keys = new java.util.HashSet<String>();
+        proposal.fieldNames().forEachRemaining(keys::add);
+        assertEquals(java.util.Set.of("instanceId","attemptId","revision","xmlBytes","xmlSha256","wireSha256"),keys);
+        assertEquals(attemptId.toString(),proposal.get("attemptId").asText());
+        String newInstance = proposal.get("instanceId").asText();
+        assertTrue(newInstance.startsWith("uuid:"));
+        assertEquals(newInstance,"uuid:"+UUID.fromString(newInstance.substring(5)));
+        assertNotEquals(identity.sourceInstanceId(),newInstance);
+        assertTrue(proposal.get("revision").asText().matches("[0-9a-f]{64}"));
+        assertTrue(proposal.get("xmlBytes").isIntegralNumber());
+        int bytes = proposal.get("xmlBytes").asInt();
+        String digest = proposal.get("xmlSha256").asText();
+        assertTrue(bytes>0 && bytes<=2_099_970 && digest.matches("[0-9a-f]{64}"));
+        var hash = MessageDigest.getInstance("SHA-256");
+        for (String field : List.of("DC_PROTECTED_WIRE_V1",TEST_PROJECT_ID.toString(),
+                mapping.intendedActorId().toString(),work.toString(),identity.sourceSubmissionId().toString(),
+                identity.targetFormVersionId().toString(),attemptId.toString(),newInstance,"AMENDMENT",
+                Integer.toString(bytes),digest,"0")) {
+            byte[] encoded = field.getBytes(StandardCharsets.UTF_8);
+            hash.update(java.nio.ByteBuffer.allocate(4).putInt(encoded.length).array());
+            hash.update(encoded);
+        }
+        String wire = java.util.HexFormat.of().formatHex(hash.digest());
+        assertEquals(wire,proposal.get("wireSha256").asText());
+        System.out.println("U06_NATIVE_BACKEND_PHASE PROPOSAL_VERIFIED");
+        assertTrue(java.time.Instant.now().isBefore(identity.expiresAt()),"Native grant expired before binding");
+        assertEquals("MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID,work,envelope,receipt)).state());
+        UUID formId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                UUID.class,identity.sourceSubmissionId());
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?",Integer.class,work));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+        // Exactly the existing disposable acceptance fixture's persisted
+        // attempt setup, with the native inventory instead of handcrafted XML.
+        assertEquals(1,jdbcTemplate.update("""
+                INSERT INTO protected_submission_attempts
+                (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                 source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                """,work,attemptId,UUID.randomUUID(),TEST_PROJECT_ID,mapping.intendedActorId(),
+                identity.sourceSubmissionId(),identity.targetFormVersionId(),formId,newInstance,wire));
+        var query = java.util.Map.of("receiptId",receipt.receiptId().toString(),
+                "requestId",receipt.requestId().toString(),"attemptId",attemptId.toString(),"wireSha256",wire,
+                "envelopeSha256",envelopeSha,"signatureSha256",signatureSha);
+        syntheticCompletionHttp.register(new SyntheticCompletionController.Fixture(
+                TEST_PROJECT_ID,work,envelope,receipt,attemptId,deliveryCommitment,query));
+        try {
+            assertEquals("READY",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts
+                    WHERE work_item_id=? AND attempt_id=? AND wire_sha256=? AND instance_id=?
+                    AND accepted_submission_id IS NULL
+                    """,Integer.class,work,attemptId,wire,newInstance));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,identity.sourceSubmissionId()));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",Integer.class,work));
+            assertEquals(original,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                    String.class,identity.sourceSubmissionId()));
+            assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                    explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,envelope,receipt,attemptId)).state());
+            var approval = mapper.createObjectNode();
+            approval.put("state","READY_BOUND_NATIVE_FIXTURE");
+            approval.put("project",TEST_PROJECT_ID.toString());
+            approval.put("work",work.toString());
+            approval.put("instanceId",newInstance);
+            approval.put("revision",proposal.get("revision").asText());
+            approval.put("xmlBytes",bytes);
+            approval.put("xmlSha256",digest);
+            approval.set("query",mapper.valueToTree(query));
+            nativeBridgePublish(dir,"approval.json",approval.toString());
+            System.out.println("U06_NATIVE_BACKEND_PHASE BOUND");
+            // Grant lifetime is unchanged. The historical completion check may
+            // finish after expiry, but the actual acceptance still uses live vetoes.
+            while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
+                    System.nanoTime()<deadline) Thread.sleep(100);
+            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),"Native device recovery missing");
+            System.out.println("U06_NATIVE_BACKEND_PHASE DEVICE_RECOVERED");
+            assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work));
+            assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization,() -> explicitAcceptance.recoverExplicitCompletionV2(
+                            TEST_PROJECT_ID,work,envelope,receipt,attemptId)).state());
+            assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+            String stored = jdbcTemplate.queryForObject(
+                    "SELECT xml_content FROM submissions WHERE instance_id=? AND form_version_id=?",
+                    String.class,newInstance,identity.targetFormVersionId());
+            byte[] storedBytes = stored.getBytes(StandardCharsets.UTF_8);
+            assertEquals(bytes,storedBytes.length);
+            assertEquals(digest,nativeFixtureSha(storedBytes));
+            assertTrue(stored.contains("<name>synthetic edited answer</name>"));
+            assertFalse(stored.contains("NONDISCLOSABLE TEST ANSWER"));
+            assertEquals(original,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",
+                    String.class,identity.sourceSubmissionId()));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,identity.sourceSubmissionId()));
+            assertEquals(1,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                    WHERE work_item_id=? AND receipt_id=? AND attempt_id=? AND wire_sha256=?
+                    """,Integer.class,work,receipt.receiptId(),attemptId,wire));
+            assertEquals(1,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?
+                    AND attempt_id=? AND wire_sha256=? AND accepted_submission_id IS NOT NULL
+                    """,Integer.class,work,attemptId,wire));
+            System.out.println("U06_NATIVE_POSTGRES_EXACT_PACKAGE_COMPLETION_PASS");
+        } finally { syntheticCompletionHttp.remove(work); }
+    }
+
+    private static String nativeFixtureSha(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static void nativeBridgePublish(java.nio.file.Path dir,String name,String content) throws Exception {
+        var pending = dir.resolve(name+".pending");
+        java.nio.file.Files.writeString(pending,content,java.nio.file.StandardOpenOption.CREATE_NEW);
+        java.nio.file.Files.move(pending,dir.resolve(name),java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    private void exerciseExplicitConsumption(boolean mobileWins, boolean withdrawalWins,
+                                             boolean keyRevocationWins, boolean committedQualification) throws Exception {
+        var f = m3d4b2bFixture();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String base = m3d4b2b2bNativeUrl(f);
+        var prior = mapper.readTree(m3d4bReviewerGet(base, f.signerToken()).body());
+        UUID work = UUID.fromString(f.workId());
+        var body = mapper.createObjectNode();
+        body.put("workId", work.toString());
+        body.put("sourceSubmissionId", jdbcTemplate.queryForObject(
+                "SELECT source_submission_id FROM record_work_items WHERE id=?", UUID.class, work).toString());
+        body.put("targetFormVersionId", jdbcTemplate.queryForObject(
+                "SELECT target_form_version_id FROM record_work_items WHERE id=?", UUID.class, work).toString());
+        body.put("sourceXFormSha256", prior.get("sourceXFormSha256").asText());
+        body.put("targetXFormSha256", prior.get("targetXFormSha256").asText());
+        var rule = body.putArray("rules").addObject();
+        rule.put("sourcePath", "/data/name");
+        rule.put("targetPath", "/data/name");
+        rule.put("type", "TEXT");
+        String url = base + "/explicit-inspection";
+        var allowed = m3d4b2Post(url, f.signerToken(), body.toString());
+        assertEquals(200, allowed.statusCode(), allowed.body());
+        var proof = mapper.readTree(allowed.body());
+        assertEquals("ADVISORY_EXPLICIT_NATIVE_SCHEMA_ONLY_NO_GRANT", proof.get("state").asText());
+        assertTrue(proof.get("manifestSha256").asText().matches("[0-9a-f]{64}"));
+        assertFalse(proof.get("canReadHistoricalAnswers").asBoolean());
+        assertFalse(proof.get("canTransfer").asBoolean());
+        assertFalse(proof.get("canIssueGrant").asBoolean());
+        assertFalse(allowed.body().contains("NONDISCLOSABLE TEST ANSWER"));
+        var self = m3d4b2Post(url, f.reviewerToken(), body.toString());
+        assertTrue(self.statusCode() == 404 || self.statusCode() == 409);
+        var mobile = m3d4b2Post(url, authorization, body.toString());
+        assertTrue(mobile.statusCode() == 401 || mobile.statusCode() == 403);
+        var proposal = mapper.createObjectNode();
+        proposal.put("recommendationEvidenceSha256", f.recommendationSha256());
+        proposal.set("manifest", body.deepCopy());
+        String proposalUrl = m3d4b2Endpoint(f.workId()) + "/" + f.recommendationId() + "/explicit-proposal";
+        assertEquals(404, m3d4b2Post(proposalUrl, f.signerToken(), proposal.toString()).statusCode());
+        var bound = m3d4b2Post(proposalUrl, f.reviewerToken(), proposal.toString());
+        assertEquals(200, bound.statusCode(), bound.body());
+        assertEquals(bound.body(), m3d4b2Post(proposalUrl, f.reviewerToken(), proposal.toString()).body());
+        var confirmed = m3d4b2Post(url, f.signerToken(), body.toString());
+        assertEquals(200, confirmed.statusCode(), confirmed.body());
+        var confirmedProof = mapper.readTree(confirmed.body());
+        assertEquals("REVIEWER_BOUND_NATIVE_SCHEMA_ONLY_NO_GRANT", confirmedProof.get("state").asText());
+        var changed = proposal.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) changed.get("manifest").get("rules").get(0))
+                .put("sourcePath", "/data/substitute");
+        assertEquals(409, m3d4b2Post(proposalUrl, f.reviewerToken(), changed.toString()).statusCode());
+        assertEquals(409, m3d4b2Post(url, f.signerToken(), changed.get("manifest").toString()).statusCode());
+        // Endorsement only when the actual JavaRosa fixture proves native compatibility.
+        var endorse = mapper.createObjectNode();
+        endorse.set("manifest", body.deepCopy());
+        endorse.put("recommendationEvidenceSha256", f.recommendationSha256());
+        endorse.put("manifestSha256", confirmedProof.get("manifestSha256").asText());
+        var receipt = m3d4b2Post(base + "/explicit-endorsement", f.signerToken(), endorse.toString());
+        assertEquals("NATIVE_EXPLICIT_CANDIDATE_ONLY", confirmedProof.get("fields").get(0).get("state").asText(),
+                confirmed.body());
+        assertEquals(200, receipt.statusCode(), receipt.body());
+        assertFalse(mapper.readTree(receipt.body()).get("canTransfer").asBoolean());
+        assertEquals(receipt.body(), m3d4b2Post(base + "/explicit-endorsement",
+                f.signerToken(), endorse.toString()).body());
+
+        String consentUrl = base + "/consent-evidence";
+        var scope = mapper.createObjectNode();
+        scope.set("manifest", body.deepCopy());
+        scope.put("endorsementSha256", mapper.readTree(receipt.body()).get("evidenceSha256").asText());
+        var attestation = mapper.createObjectNode();
+        attestation.set("scope", scope);
+        attestation.put("externalEvidenceSha256", "e".repeat(64));
+        long expiry = java.time.Instant.now().getEpochSecond() + 3600;
+        attestation.put("expiresEpochSecond", expiry);
+        assertEquals("MISSING_EXTERNAL_CONSENT_EVIDENCE", mapper.readTree(
+                m3d4b2Post(consentUrl + "/inspect", f.signerToken(), scope.toString()).body()).get("state").asText());
+        var mobileConsent = m3d4b2Post(consentUrl, authorization, attestation.toString());
+        assertTrue(mobileConsent.statusCode() == 401 || mobileConsent.statusCode() == 403);
+        attestation.put("expiresEpochSecond", expiry + 86400);
+        assertEquals(400, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
+        attestation.put("expiresEpochSecond", expiry);
+        var consent = m3d4b2Post(consentUrl, f.signerToken(), attestation.toString());
+        assertEquals(200, consent.statusCode(), consent.body());
+        var consentEvidence = mapper.readTree(consent.body());
+        assertFalse(consentEvidence.get("canTransfer").asBoolean());
+        assertFalse(consentEvidence.get("canIssueGrant").asBoolean());
+        assertEquals(consent.body(), m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).body());
+        attestation.put("externalEvidenceSha256", "f".repeat(64));
+        assertEquals(409, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
+        attestation.put("externalEvidenceSha256", "e".repeat(64));
+        var status = m3d4b2Post(consentUrl + "/inspect", f.signerToken(), scope.toString());
+        assertEquals(200, status.statusCode(), status.body());
+        assertEquals("EXTERNAL_CONSENT_ATTESTATION_ONLY_NO_GRANT", mapper.readTree(status.body()).get("state").asText());
+        UUID rec = UUID.fromString(f.recommendationId());
+        var authorizationScope = mapper.treeToValue(scope,
+                org.odk.platform.service.ExplicitMappingConsentEvidenceService.Scope.class);
+        // A Bearer header alone is insufficient without authentication.
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN,
+                assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                        explicitAuthorizationContext.inspect(TEST_PROJECT_ID, work, rec,
+                                f.signerToken(), authorizationScope)).getStatusCode());
+        var candidate = inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                f.signerToken(), authorizationScope);
+        UUID actor = jdbcTemplate.queryForObject(
+                "SELECT assigned_app_user_id FROM record_work_items WHERE id=?", UUID.class, work);
+        assertEquals(actor, candidate.intendedActorId());
+        assertEquals(f.recommendationSha256(), candidate.recommendationSha256());
+        assertEquals(consentEvidence.get("evidenceSha256").asText(), candidate.consentEvidenceSha256());
+        assertEquals(expiry, candidate.consentExpiresAt().getEpochSecond());
+        assertFalse(candidate.canReadHistoricalAnswers());
+        assertFalse(candidate.canIssueGrant());
+        assertFalse(candidate.canTransfer());
+        assertFalse(candidate.canFinalize());
+        assertFalse(candidate.canSubmit());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                        f.reviewerToken(), authorizationScope));
+        try {
+            jdbcTemplate.update("UPDATE submissions SET submitted_by_id=NULL WHERE id=?",
+                    candidate.sourceSubmissionId());
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                    inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                            f.signerToken(), authorizationScope));
+        } finally {
+            jdbcTemplate.update("UPDATE submissions SET submitted_by_id=? WHERE id=?",
+                    actor, candidate.sourceSubmissionId());
+        }
+        try {
+            jdbcTemplate.update("UPDATE app_users SET is_active=FALSE WHERE id=?", actor);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                    inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                            f.signerToken(), authorizationScope));
+        } finally {
+            jdbcTemplate.update("UPDATE app_users SET is_active=TRUE WHERE id=?", actor);
+        }
+        assertEquals(actor, inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                f.signerToken(), authorizationScope).intendedActorId());
+
+        // Synthetic independent verifier, never a production consent authority.
+        var consentNow = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var verifiedExpiry = candidate.consentExpiresAt();
+        String independentDigest = "7".repeat(64);
+        org.odk.platform.service.ExplicitMappingConsentVerification.Verifier syntheticVerifier =
+                expected -> java.util.Optional.of(new org.odk.platform.service.ExplicitMappingConsentVerification.Finding(
+                        expected, org.odk.platform.service.ExplicitMappingConsentVerification.Disposition.VERIFIED,
+                        "8".repeat(64), independentDigest, consentNow.minusSeconds(1), verifiedExpiry));
+        java.util.function.Supplier<Boolean> currentConsent = () -> verifiedConsent.hasCurrentEvidence(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), authorizationScope);
+        java.util.function.Function<org.odk.platform.service.ExplicitMappingConsentVerification.Verifier, Boolean>
+                persistConsent = verifier -> {
+                    try {
+                        verifiedConsent.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, "synthetic-test-only", verifier);
+                        return Boolean.TRUE;
+                    } catch (RuntimeException ex) {
+                        throw ex;
+                    } catch (Exception ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(expected -> java.util.Optional.empty())));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(expected -> { throw new java.io.IOException("Synthetic outage"); })));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+        var consentRollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> consentRollback.execute(tx -> {
+            assertTrue(persistConsent.apply(syntheticVerifier));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertTrue(withWebAuthentication(f.signerToken(), () -> persistConsent.apply(syntheticVerifier)));
+        assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> persistConsent.apply(syntheticVerifier)));
+        // Synthetic signing only: never enroll a production key or expose
+        // an issuance endpoint. The explicit registry must be separate.
+        var clock = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var keyId = "explicit-synthetic-" + UUID.randomUUID();
+        var keyPair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_trust_keys
+                (key_id, project_id, public_key_spki, valid_from, valid_until, registered_by)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, keyId, TEST_PROJECT_ID, keyPair.getPublic().getEncoded(),
+                java.sql.Timestamp.from(clock.minusSeconds(60)),
+                java.sql.Timestamp.from(clock.plusSeconds(3600)), candidate.independentSignerId());
+        org.odk.platform.service.ExplicitMappingEvidenceSigner.Custody custody = (p, k, bytes) -> {
+            assertEquals(TEST_PROJECT_ID, p);
+            assertEquals(keyId, k);
+            var signing = java.security.Signature.getInstance("Ed25519");
+            signing.initSign(keyPair.getPrivate());
+            signing.update(bytes);
+            return signing.sign();
+        };
+        assertThrows(java.io.UncheckedIOException.class, () ->
+                withWebAuthentication(f.signerToken(), () -> {
+                    try {
+                        return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(60),
+                                (p, k, b) -> { throw new java.security.GeneralSecurityException("Synthetic failure"); });
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new java.io.UncheckedIOException(new java.io.IOException(ex));
+                    }
+                }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope>
+                register = () -> {
+                    try {
+                        return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(120), custody);
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        // Force an outer transaction rollback after a real successful INSERT.
+        var rollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> rollback.execute(tx -> {
+            var transientEnvelope = register.get();
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE grant_id=?",
+                    Integer.class, transientEnvelope.scope().identity().grantId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        // Two authenticated callers race for the same READY work item.
+        // Hold the winner inside custody while the second caller enters.
+        var enteredCustody = new java.util.concurrent.CountDownLatch(1);
+        var secondStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseCustody = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope envelope;
+        try {
+            var first = pool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+                try {
+                    return explicitRegistration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                            authorizationScope, keyId, java.time.Duration.ofSeconds(120), (p, k, b) -> {
+                                enteredCustody.countDown();
+                                try {
+                                    if (!releaseCustody.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                                        throw new java.security.GeneralSecurityException("Test custody timeout");
+                                } catch (InterruptedException ex) {
+                                    Thread.currentThread().interrupt();
+                                    throw new java.security.GeneralSecurityException(ex);
+                                }
+                                return custody.sign(p, k, b);
+                            });
+                } catch (java.security.GeneralSecurityException ex) {
+                    throw new IllegalStateException(ex);
+                }
+            }));
+            assertTrue(enteredCustody.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            var second = pool.submit(() -> withWebAuthentication(f.signerToken(), () -> {
+                secondStarted.countDown();
+                assertThrows(IllegalStateException.class, register::get);
+                return Boolean.TRUE;
+            }));
+            assertTrue(secondStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            releaseCustody.countDown();
+            envelope = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(second.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            releaseCustody.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        // Exercise V2 registration in the same authenticated real-database fixture.
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope>
+                registerV2 = () -> {
+                    try {
+                        return v2Registration.register(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                                authorizationScope, keyId, java.time.Duration.ofSeconds(120), custody);
+                    } catch (java.security.GeneralSecurityException ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        withWebAuthentication(f.signerToken(), () -> rollback.execute(tx -> {
+            var transientV2 = registerV2.get();
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_registry WHERE grant_id=?",
+                    Integer.class, transientV2.scope().mapping().identity().grantId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consent_bound_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        var v2Envelope = withWebAuthentication(f.signerToken(), registerV2);
+        assertEquals(independentDigest, v2Envelope.scope().consent().verificationEvidenceSha256());
+        assertEquals("synthetic-test-only", v2Envelope.scope().consent().verifierReference());
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), registerV2));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                inspectV2 = () -> mobileSignature.inspectV2(TEST_PROJECT_ID, work, v2Envelope);
+        var v2Proof = withMobileAuthentication(authorization, inspectV2);
+        assertEquals("MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY", v2Proof.state());
+        assertFalse(v2Proof.canConsume());
+        assertFalse(v2Proof.canReadHistoricalAnswers());
+        assertFalse(v2Proof.canTransfer());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectV2));
+        UUID v2Request = UUID.randomUUID();
+        if (keyRevocationWins) {
+            String database = jdbcTemplate.execute(
+                    (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                            connection.getMetaData().getDatabaseProductName());
+            var revocationInserted = new java.util.concurrent.CountDownLatch(1);
+            var consumerEntered = new java.util.concurrent.CountDownLatch(1);
+            var releaseRevocation = new java.util.concurrent.CountDownLatch(1);
+            var revocationPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var revoker = revocationPool.submit(() -> rollback.execute(tx -> {
+                    // PostgreSQL must acquire the key lock through V20 itself.
+                    // H2 has no PL/pgSQL trigger; simulate the same lock protocol.
+                    if (!"PostgreSQL".equals(database)) {
+                        assertEquals(keyId, jdbcTemplate.queryForObject(
+                                "SELECT key_id FROM typed_mapping_trust_keys WHERE key_id=? FOR UPDATE",
+                                String.class, keyId));
+                    }
+                    assertEquals(1, jdbcTemplate.update("""
+                            INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                            VALUES (?, ?, 'SECURITY')
+                            """, keyId, candidate.independentSignerId()));
+                    revocationInserted.countDown();
+                    try {
+                        assertTrue(releaseRevocation.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                    return Boolean.TRUE;
+                }));
+                assertTrue(revocationInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+                var consumer = revocationPool.submit(() -> withMobileAuthentication(authorization, () -> {
+                    consumerEntered.countDown();
+                    assertThrows(IllegalStateException.class,
+                            () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+                    return Boolean.TRUE;
+                }));
+                assertTrue(consumerEntered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                releaseRevocation.countDown();
+                assertTrue(revoker.get(30, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(consumer.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            } finally {
+                releaseRevocation.countDown();
+                revocationPool.shutdownNow();
+                assertTrue(revocationPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?", Integer.class, keyId));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectV2).state());
+            return;
+        }
+        if (withdrawalWins) {
+            var withdrawalInserted = new java.util.concurrent.CountDownLatch(1);
+            var consumerEntered = new java.util.concurrent.CountDownLatch(1);
+            var releaseWithdrawal = new java.util.concurrent.CountDownLatch(1);
+            var withdrawalPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var withdrawalWinner = withdrawalPool.submit(() -> withWebAuthentication(f.signerToken(),
+                        () -> rollback.execute(tx -> {
+                            var veto = verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec,
+                                    f.signerToken(), independentDigest,
+                                    org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY);
+                            withdrawalInserted.countDown();
+                            try {
+                                assertTrue(releaseWithdrawal.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(ex);
+                            }
+                            return veto;
+                        })));
+                assertTrue(withdrawalInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+                var waitingConsumer = withdrawalPool.submit(() -> withMobileAuthentication(authorization, () -> {
+                    consumerEntered.countDown();
+                    assertThrows(IllegalStateException.class,
+                            () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+                    return Boolean.TRUE;
+                }));
+                assertTrue(consumerEntered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                releaseWithdrawal.countDown();
+                assertFalse(withdrawalWinner.get(30, java.util.concurrent.TimeUnit.SECONDS).canTransfer());
+                assertTrue(waitingConsumer.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            } finally {
+                releaseWithdrawal.countDown();
+                withdrawalPool.shutdownNow();
+                assertTrue(withdrawalPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectV2).state());
+            return;
+        }
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(),
+                        () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        withMobileAuthentication(authorization, () -> rollback.execute(tx -> {
+            var v2Receipt = v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request);
+            assertEquals(v2Envelope.scope().mapping().identity().grantId(), v2Receipt.grantId());
+            assertEquals(rec, v2Receipt.recommendationId());
+            assertFalse(v2Receipt.canReadHistoricalAnswers());
+            assertFalse(v2Receipt.canTransfer());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", inspectV2.get().state());
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+        assertEquals("MOBILE_REGISTERED_V2_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, inspectV2).state());
+        var v1Substitution = new org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope(
+                v2Envelope.scope(), envelope.signatureBase64Url());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization,
+                () -> mobileSignature.inspectV2(TEST_PROJECT_ID, work, v1Substitution)).state());
+
+        var identity = envelope.scope().identity();
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileScopeService.Evidence>
+                inspectMobile = () -> mobileScope.inspect(TEST_PROJECT_ID, work, envelope.scope());
+        var mobileEvidence = withMobileAuthentication(authorization, inspectMobile);
+        assertEquals(actor, mobileEvidence.actorId());
+        assertFalse(mobileEvidence.canReadHistoricalAnswers());
+        assertFalse(mobileEvidence.canTransfer());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectMobile));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "m2_synthetic_appuser:incorrect-test-password".getBytes(StandardCharsets.UTF_8)), inspectMobile));
+        ensureAppUser("u06_scope_other", "synthetic-scope-only");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "u06_scope_other:synthetic-scope-only".getBytes(StandardCharsets.UTF_8)), inspectMobile));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication(authorization,
+                        () -> mobileScope.inspect(UUID.randomUUID(), work, envelope.scope())));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication(authorization,
+                        () -> mobileScope.inspect(TEST_PROJECT_ID, UUID.randomUUID(), envelope.scope())));
+        UUID mobileFormId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                UUID.class, identity.sourceSubmissionId());
+        var activeAssignments = jdbcTemplate.query("""
+                SELECT id FROM app_user_projects WHERE app_user_id=? AND project_id=?
+                  AND status='ACTIVE' AND (form_id IS NULL OR form_id=?)
+                """, (rs, n) -> rs.getObject(1, UUID.class), actor, TEST_PROJECT_ID, mobileFormId);
+        assertFalse(activeAssignments.isEmpty());
+        try {
+            for (UUID assignmentId : activeAssignments)
+                jdbcTemplate.update("UPDATE app_user_projects SET status='INACTIVE' WHERE id=?", assignmentId);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> withMobileAuthentication(authorization, inspectMobile));
+        } finally {
+            for (UUID assignmentId : activeAssignments)
+                jdbcTemplate.update("UPDATE app_user_projects SET status='ACTIVE' WHERE id=?", assignmentId);
+        }
+        try {
+            jdbcTemplate.update("UPDATE app_users SET is_verified=FALSE WHERE id=?", actor);
+            assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                    () -> withMobileAuthentication(authorization, inspectMobile));
+        } finally {
+            jdbcTemplate.update("UPDATE app_users SET is_verified=TRUE WHERE id=?", actor);
+        }
+        assertEquals(actor, withMobileAuthentication(authorization, inspectMobile).actorId());
+
+        byte[] signature = Base64.getUrlDecoder().decode(envelope.signatureBase64Url());
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                inspectMobileSignature = () -> mobileSignature.inspect(TEST_PROJECT_ID, work, envelope);
+        var mobileSignatureProof = withMobileAuthentication(authorization, inspectMobileSignature);
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY", mobileSignatureProof.state());
+        assertEquals(identity.grantId(), mobileSignatureProof.grantId());
+        assertFalse(mobileSignatureProof.canConsume());
+        assertFalse(mobileSignatureProof.canReadHistoricalAnswers());
+        assertFalse(mobileSignatureProof.canTransfer());
+        assertFalse(mobileSignatureProof.canSubmit());
+        // Recorded reviewers must retain their live project authority.
+        for (UUID recordedReviewer : List.of(identity.originalReviewerId(), identity.finalSignerId())) {
+            var membershipIds = jdbcTemplate.query("""
+                    SELECT id FROM project_members WHERE project_id=? AND user_id=? AND is_active=TRUE
+                    """, (rs, n) -> rs.getObject(1, UUID.class), TEST_PROJECT_ID, recordedReviewer);
+            assertFalse(membershipIds.isEmpty());
+            try {
+                for (UUID memberId : membershipIds)
+                    jdbcTemplate.update("UPDATE project_members SET is_active=FALSE WHERE id=?", memberId);
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, inspectMobileSignature).state());
+            } finally {
+                for (UUID memberId : membershipIds)
+                    jdbcTemplate.update("UPDATE project_members SET is_active=TRUE WHERE id=?", memberId);
+            }
+            assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        }
+        // A changed normalized field disposition must fail independently of
+        // the unchanged recommendation header and canonical proposal.
+        String originalFieldDisposition = jdbcTemplate.queryForObject(
+                "SELECT disposition FROM typed_mapping_review_fields WHERE recommendation_id=? AND target_path=?",
+                String.class, rec, "/data/name");
+        assertEquals("ESCALATE_FOR_RULE_REVIEW", originalFieldDisposition);
+        try {
+            jdbcTemplate.update("DELETE FROM typed_mapping_review_fields WHERE recommendation_id=? AND target_path=?",
+                    rec, "/data/name");
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("""
+                    INSERT INTO typed_mapping_review_fields (recommendation_id, target_path, disposition)
+                    VALUES (?,?,?)
+                    """, rec, "/data/name", originalFieldDisposition);
+        }
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+
+        String canonicalProposalBeforeDrift = jdbcTemplate.queryForObject(
+                "SELECT manifest_canonical FROM typed_mapping_explicit_proposals WHERE recommendation_id=?",
+                String.class, rec);
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_proposals SET manifest_canonical=? WHERE recommendation_id=?",
+                    canonicalProposalBeforeDrift + " ", rec);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_proposals SET manifest_canonical=? WHERE recommendation_id=?",
+                    canonicalProposalBeforeDrift, rec);
+        }
+        String recordedRequestBeforeDrift = jdbcTemplate.queryForObject(
+                "SELECT client_request_id FROM typed_mapping_review_recommendations WHERE id=?", String.class, rec);
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_review_recommendations SET client_request_id=? WHERE id=?",
+                    "synthetic-drift-" + UUID.randomUUID(), rec);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_review_recommendations SET client_request_id=? WHERE id=?",
+                    recordedRequestBeforeDrift, rec);
+        }
+        assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+
+        // Change live XML without changing its registered fingerprint.
+        UUID historicVersionForDrift = jdbcTemplate.queryForObject(
+                "SELECT source_form_version_id FROM record_work_items WHERE id=?", UUID.class, work);
+        for (var drift : java.util.List.of(
+                java.util.Map.entry("submissions", identity.sourceSubmissionId()),
+                java.util.Map.entry("form_versions", historicVersionForDrift),
+                java.util.Map.entry("form_versions", identity.targetFormVersionId()))) {
+            String originalXmlForDrift = jdbcTemplate.queryForObject(
+                    "SELECT xml_content FROM " + drift.getKey() + " WHERE id=?", String.class, drift.getValue());
+            assertNotNull(originalXmlForDrift);
+            try {
+                jdbcTemplate.update("UPDATE " + drift.getKey() + " SET xml_content=? WHERE id=?",
+                        originalXmlForDrift + "\n<!-- synthetic drift -->", drift.getValue());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, inspectMobileSignature).state());
+            } finally {
+                jdbcTemplate.update("UPDATE " + drift.getKey() + " SET xml_content=? WHERE id=?",
+                        originalXmlForDrift, drift.getValue());
+            }
+            assertEquals("MOBILE_REGISTERED_SIGNATURE_EVIDENCE_ONLY_NO_AUTHORITY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        }
+
+        byte[] alteredMobileSignature = signature.clone();
+        alteredMobileSignature[0] ^= 1;
+        var alteredMobileEnvelope = new org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Envelope(
+                envelope.scope(), Base64.getUrlEncoder().withoutPadding().encodeToString(alteredMobileSignature));
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization,
+                () -> mobileSignature.inspect(TEST_PROJECT_ID, work, alteredMobileEnvelope)).state());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withWebAuthentication(f.signerToken(), inspectMobileSignature));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> withMobileAuthentication("Basic " + Base64.getEncoder().encodeToString(
+                        "u06_scope_other:synthetic-scope-only".getBytes(StandardCharsets.UTF_8)), inspectMobileSignature));
+
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(), register));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_grant_registry WHERE recommendation_id=?",
+                Integer.class, rec));
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingAuthorizationEnvelope.Evidence>
+                verifyExplicit = () -> explicitAuthorizationRegistry.inspect(TEST_PROJECT_ID, work, rec,
+                        f.signerToken(), authorizationScope, envelope);
+        var verified = withWebAuthentication(f.signerToken(), verifyExplicit);
+        assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT", verified.state());
+        assertFalse(verified.canReadHistoricalAnswers());
+        assertFalse(verified.canIssueGrant());
+        assertFalse(verified.canTransfer());
+        assertFalse(verified.canFinalize());
+        assertFalse(verified.canSubmit());
+        assertEquals("BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE",
+                verifyExplicit.get().state());
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_grant_registry SET signature_sha256=? WHERE grant_id=?",
+                    "0".repeat(64), identity.grantId());
+            assertEquals("BLOCKED_EXPLICIT_REGISTRY_DRIFT",
+                    withWebAuthentication(f.signerToken(), verifyExplicit).state());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_explicit_grant_registry SET signature_sha256=? WHERE grant_id=?",
+                    m3d4c2aHex(signature), identity.grantId());
+        }
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, keyId, candidate.independentSignerId());
+        assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+        jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_explicit_grant_revocations (grant_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, identity.grantId(), candidate.independentSignerId());
+        assertEquals("BLOCKED_REVOKED_WITHDRAWN_OR_DENIED",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+        jdbcTemplate.update("DELETE FROM typed_mapping_explicit_grant_revocations WHERE grant_id=?", identity.grantId());
+        assertEquals("VERIFIED_EXPLICIT_SIGNATURE_ONLY_NO_OPERATIONAL_GRANT",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        try {
+            jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
+                    "0".repeat(64), rec);
+            assertEquals(409, m3d4b2Post(consentUrl + "/inspect", f.signerToken(), scope.toString()).statusCode());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, inspectMobileSignature).state());
+        } finally {
+            jdbcTemplate.update("UPDATE typed_mapping_consent_evidence SET external_evidence_sha256=? WHERE recommendation_id=?",
+                    "e".repeat(64), rec);
+        }
+        // Rehearse consumption under the existing authenticated web policy.
+        // This is not a mobile authorization or historical-answer delivery test.
+        UUID consumptionRequest = UUID.randomUUID();
+        java.util.function.Function<UUID, org.odk.platform.service.ExplicitMappingConsumptionService.Receipt>
+                consume = requestId -> {
+                    try {
+                        return explicitConsumption.recordEvidenceConsumption(TEST_PROJECT_ID, work, rec,
+                                f.signerToken(), authorizationScope, envelope, requestId);
+                    } catch (RuntimeException ex) {
+                        throw ex;
+                    } catch (Exception ex) {
+                        throw new IllegalStateException(ex);
+                    }
+                };
+        var consumptionRollback = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        withWebAuthentication(f.signerToken(), () -> consumptionRollback.execute(tx -> {
+            var consumptionReceipt = consume.apply(consumptionRequest);
+            assertFalse(consumptionReceipt.canReadHistoricalAnswers());
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE receipt_id=?",
+                    Integer.class, consumptionReceipt.receiptId()));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        // Withdrawal within a transaction must block consumption even before commit.
+        withWebAuthentication(f.signerToken(), () -> consumptionRollback.execute(tx -> {
+            verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest,
+                    org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY);
+            assertThrows(IllegalStateException.class, () -> consume.apply(consumptionRequest));
+            tx.setRollbackOnly();
+            return Boolean.TRUE;
+        }));
+        assertTrue(withWebAuthentication(f.signerToken(), currentConsent));
+        // Revoked key must prevent the first consumption, not merely a replay.
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason)
+                VALUES (?, ?, 'SECURITY')
+                """, keyId, candidate.independentSignerId());
+        try {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                    () -> consume.apply(consumptionRequest)));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                    Integer.class, rec));
+        } finally {
+            jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+        }
+
+        // V2 receipt creation must wait for the same project mutation lock
+        // used by restricted delivery, not just the READY work/key locks.
+        // Roll back the probe so the original cross-protocol race remains intact.
+        var receiptProbeStarted = new java.util.concurrent.CountDownLatch(1);
+        var receiptProbeFinished = new java.util.concurrent.CountDownLatch(1);
+        var receiptProbePool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        UUID receiptProbeRequest = UUID.randomUUID();
+        try {
+            var probe = consumptionRollback.execute(tx -> {
+                assertEquals(TEST_PROJECT_ID, jdbcTemplate.queryForObject(
+                        "SELECT id FROM projects WHERE id=? FOR UPDATE", UUID.class, TEST_PROJECT_ID));
+                var pending = receiptProbePool.submit(() -> {
+                    receiptProbeStarted.countDown();
+                    try {
+                        return withMobileAuthentication(authorization, () -> consumptionRollback.execute(inner -> {
+                            var probeReceipt = v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, receiptProbeRequest);
+                            inner.setRollbackOnly();
+                            return probeReceipt;
+                        }));
+                    } finally {
+                        receiptProbeFinished.countDown();
+                    }
+                });
+                try {
+                    assertTrue(receiptProbeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                    assertFalse(receiptProbeFinished.await(250, java.util.concurrent.TimeUnit.MILLISECONDS),
+                            "V2 receipt creation must wait for the project mutation lock");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(interrupted);
+                }
+                return pending;
+            });
+            assertEquals(receiptProbeRequest, probe.get(30, java.util.concurrent.TimeUnit.SECONDS).requestId());
+        } finally {
+            receiptProbePool.shutdownNow();
+            assertTrue(receiptProbePool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consumption_claims WHERE request_id=?",
+                Integer.class, receiptProbeRequest));
+
+        // Rolled-back receipt claims must never be recoverable as committed.
+        assertTrue(withMobileAuthentication(authorization, () ->
+                mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                        receiptProbeRequest)).isEmpty());
+
+        // Keep the first INSERT uncommitted while a competing authenticated
+        // request enters the service. The READY work lock serializes them.
+        var consumptionInserted = new java.util.concurrent.CountDownLatch(1);
+        var competingConsumptionStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseConsumption = new java.util.concurrent.CountDownLatch(1);
+        var consumptionPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        org.odk.platform.service.ExplicitMappingConsumptionService.Receipt consumptionReceipt;
+        try {
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingConsumptionService.Receipt>
+                    win = () -> consumptionRollback.execute(tx -> {
+                        var firstConsumption = mobileWins ?
+                                v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request) :
+                                consume.apply(consumptionRequest);
+                        consumptionInserted.countDown();
+                        try {
+                            assertTrue(releaseConsumption.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(ex);
+                        }
+                        return firstConsumption;
+                    });
+            var winner = consumptionPool.submit(() -> mobileWins ?
+                    withMobileAuthentication(authorization, win) :
+                    withWebAuthentication(f.signerToken(), win));
+            assertTrue(consumptionInserted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+            java.util.function.Supplier<Boolean> compete = () -> {
+                competingConsumptionStarted.countDown();
+                if (mobileWins) {
+                    assertThrows(IllegalStateException.class, () -> consume.apply(UUID.randomUUID()));
+                } else {
+                    assertThrows(IllegalStateException.class, () ->
+                            v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, UUID.randomUUID()));
+                }
+                return Boolean.TRUE;
+            };
+            var competitor = consumptionPool.submit(() -> mobileWins ?
+                    withWebAuthentication(f.signerToken(), compete) :
+                    withMobileAuthentication(authorization, compete));
+            assertTrue(competingConsumptionStarted.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            releaseConsumption.countDown();
+            consumptionReceipt = winner.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(competitor.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            releaseConsumption.countDown();
+            consumptionPool.shutdownNow();
+            assertTrue(consumptionPool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(mobileWins ? v2Envelope.scope().mapping().identity().grantId() : identity.grantId(),
+                consumptionReceipt.grantId());
+        assertEquals(rec, consumptionReceipt.recommendationId());
+        assertEquals(mobileWins ? v2Request : consumptionRequest, consumptionReceipt.requestId());
+        assertEquals(mobileWins ? "V2" : "V1", jdbcTemplate.queryForObject(
+                "SELECT protocol FROM typed_mapping_consumption_claims WHERE request_id=? AND recommendation_id=? AND grant_id=? AND receipt_id=?",
+                String.class, consumptionReceipt.requestId(), rec, consumptionReceipt.grantId(), consumptionReceipt.receiptId()));
+        // Independently test global request uniqueness, not just the same-work lock:
+        // all other identifiers are deliberately distinct from the winner.
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () ->
+                jdbcTemplate.update("""
+                        INSERT INTO typed_mapping_consumption_claims
+                        (request_id, recommendation_id, grant_id, receipt_id, protocol)
+                        VALUES (?,?,?,?,?)
+                        """, consumptionReceipt.requestId(), UUID.randomUUID(), UUID.randomUUID(),
+                        UUID.randomUUID(), mobileWins ? "V1" : "V2"));
+
+        assertThrows(IllegalStateException.class, () -> withMobileAuthentication(authorization,
+                () -> v2Consumption.record(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectV2).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                withMobileAuthentication(authorization, inspectMobileSignature).state());
+        assertFalse(consumptionReceipt.canTransfer());
+        assertFalse(consumptionReceipt.canSubmit());
+        assertFalse(consumptionReceipt.canIssueGrant());
+        // The committed inspector is separate from the pre-consumption path.
+        // Exact receipt, current mobile identity and current vetoes are mandatory.
+        var committedV2 = withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt));
+        assertEquals(mobileWins ? "MOBILE_COMMITTED_V2_RECEIPT_EVIDENCE_ONLY_NO_AUTHORITY" :
+                "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", committedV2.state());
+        // Lost response recovery returns the exact immutable receipt only
+        // for the winning V2 request; V1, unknown and nil requests are denied.
+        var recoveredV2 = withMobileAuthentication(authorization, () ->
+                mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request));
+        if (mobileWins) {
+            assertEquals(consumptionReceipt, recoveredV2.orElseThrow());
+            assertFalse(recoveredV2.orElseThrow().canTransfer());
+            assertFalse(recoveredV2.orElseThrow().canSubmit());
+            assertFalse(recoveredV2.orElseThrow().canReadHistoricalAnswers());
+            assertEquals(recoveredV2, withMobileAuthentication(authorization, () ->
+                    mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        } else {
+            assertTrue(recoveredV2.isEmpty());
+        }
+        for (UUID wrongRequest : List.of(consumptionRequest, UUID.randomUUID(), new UUID(0, 0))) {
+            assertTrue(withMobileAuthentication(authorization, () ->
+                    mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                            wrongRequest)).isEmpty());
+        }
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.signerToken(), () ->
+                        mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope, v2Request)));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consumption_claims WHERE recommendation_id=?",
+                Integer.class, rec));
+        assertFalse(committedV2.canReadHistoricalAnswers());
+        assertFalse(committedV2.canTransfer());
+        assertFalse(committedV2.canSubmit());
+        assertFalse(committedV2.canConsume());
+        var rehearsal = withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt));
+        assertEquals(mobileWins ? "MOBILE_RESTRICTED_V2_VALUES_VALIDATED_NO_AUTHORITY" :
+                "BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", rehearsal.state());
+        assertFalse(rehearsal.canReadHistoricalAnswers());
+        assertFalse(rehearsal.canTransfer());
+        assertFalse(rehearsal.canSubmit());
+        assertFalse(rehearsal.canConsume());
+        assertFalse(mapper.writeValueAsString(rehearsal).contains("NONDISCLOSABLE TEST ANSWER"));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.signerToken(), () ->
+                        mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)));
+
+        var fabricatedReceipt = new org.odk.platform.service.ExplicitMappingConsumptionService.Receipt(
+                UUID.randomUUID(), v2Envelope.scope().mapping().identity().grantId(), rec, v2Request);
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, fabricatedReceipt)).state());
+        if (mobileWins) {
+            var signedIdentity = v2Envelope.scope().mapping().identity();
+            UUID attemptId = UUID.randomUUID();
+            String newInstance = "uuid:" + UUID.randomUUID();
+            UUID formId = jdbcTemplate.queryForObject("SELECT form_id FROM submissions WHERE id=?",
+                    UUID.class, signedIdentity.sourceSubmissionId());
+            var wireBinding = new org.odk.platform.service.ProtectedSubmissionCommitment.Binding(
+                    TEST_PROJECT_ID, v2Envelope.scope().mapping().intendedActorId(), work,
+                    signedIdentity.sourceSubmissionId(), signedIdentity.targetFormVersionId(),
+                    attemptId, newInstance, org.odk.platform.service.RecordWorkService.WorkType.AMENDMENT);
+            var parts = new org.springframework.util.LinkedMultiValueMap<String, org.springframework.web.multipart.MultipartFile>();
+            parts.add("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                    "xml_submission_file", "submission.xml", "text/xml",
+                    m3Xml("2", newInstance, signedIdentity.sourceInstanceId(), "synthetic edited answer")
+                            .replace("synthetic note", "").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            String wire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+            // Independent fixed synthetic fixture framing; no server-side digest accessor.
+            var deliveryBytes = new java.io.ByteArrayOutputStream();
+            try (var out = new java.io.DataOutputStream(deliveryBytes)) {
+                for (byte[] field : List.of(
+                        "DATA_COLLECTOR_RESTRICTED_DELIVERY_CANDIDATE_V1".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2Envelope.scope()),
+                        java.util.Base64.getUrlDecoder().decode(v2Envelope.signatureBase64Url()),
+                        consumptionReceipt.receiptId().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                        consumptionReceipt.requestId().toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+                    out.writeInt(field.length);
+                    out.write(field);
+                }
+                out.writeInt(1);
+                for (String field : List.of("/data/name", "TEXT", "M3D4B2B NONDISCLOSABLE TEST ANSWER")) {
+                    byte[] encoded = field.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    out.writeInt(encoded.length);
+                    out.write(encoded);
+                }
+            }
+            String deliveryCommitment = java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(deliveryBytes.toByteArray()));
+            // The native device bridge is a separate disposable JVM/run; the
+            // existing hand-crafted XML acceptance and all its regressions stay unchanged.
+            if (Boolean.getBoolean("u06.synthetic.device.native")) {
+                assertTrue(committedQualification && Boolean.getBoolean("u06.synthetic.device.upload"));
+                try {
+                    exerciseNativeExplicitDeviceBridge(v2Envelope, consumptionReceipt, keyPair.getPublic(),
+                            attemptId, deliveryCommitment);
+                } catch (Exception | AssertionError failure) {
+                    int line = java.util.Arrays.stream(failure.getStackTrace())
+                            .filter(frame -> frame.getClassName().equals(OpenRosaRealHttpIntegrationTest.class.getName()))
+                            .findFirst().map(StackTraceElement::getLineNumber).orElse(-1);
+                    // Fixed diagnostic only; never emit fixture credentials, XML or answer values.
+                    System.out.println("U06_NATIVE_BACKEND_FAILURE kind="+failure.getClass().getSimpleName()+" line="+line);
+                    throw failure;
+                }
+                return;
+            }
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                    provenance = () -> mobileSignature.rehearseSubmissionV2(
+                            TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt, attemptId, deliveryCommitment, parts);
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                    withMobileAuthentication(authorization, provenance).state());
+            var goodXmlPart = parts.getFirst("xml_submission_file");
+            String goodXml = new String(goodXmlPart.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            // No reserved attempt exists yet: the receipt itself must block
+            // ordinary linked and headerless amendment intake.
+            String bypassInstance = "uuid:" + UUID.randomUUID();
+            String bypassXml = goodXml.replace(newInstance, bypassInstance);
+            for (String header : new String[]{null, work.toString()}) {
+                var deniedIntake = sendM3("POST", projectBase + "/submission",
+                        multipartM3(bypassXml), header);
+                assertEquals(409, deniedIntake.statusCode(), deniedIntake.body());
+                assertTrue(deniedIntake.body().contains("Explicit amendment acceptance unavailable"));
+            }
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?", Integer.class, bypassInstance));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",
+                    Integer.class, signedIdentity.sourceSubmissionId()));
+            UUID reservationRequest = UUID.randomUUID();
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                    reserve = () -> mobileSignature.rehearseAttemptReservationV2(
+                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,reservationRequest,
+                            newInstance,deliveryCommitment,parts);
+            var reserved = withMobileAuthentication(authorization,reserve);
+            assertEquals("MOBILE_V2_ATTEMPT_RESERVATION_REHEARSED_ROLLBACK_ONLY",reserved.state());
+            assertFalse(reserved.canSubmit());
+            assertFalse(reserved.canTransfer());
+            assertFalse(reserved.canReadHistoricalAnswers());
+            assertEquals(0,jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=? OR client_request_id=?
+                    """,Integer.class,work,reservationRequest));
+            assertEquals(reserved,withMobileAuthentication(authorization,reserve));
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,() ->
+                    mobileSignature.rehearseAttemptReservationV2(TEST_PROJECT_ID,work,v2Envelope,
+                            fabricatedReceipt,reservationRequest,newInstance,deliveryCommitment,parts)).state());
+            assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,() ->
+                    mobileSignature.rehearseAttemptReservationV2(TEST_PROJECT_ID,work,v2Envelope,
+                            consumptionReceipt,reservationRequest,signedIdentity.sourceInstanceId(),deliveryCommitment,parts)).state());
+            parts.set("xml_submission_file",new org.springframework.mock.web.MockMultipartFile(
+                    "xml_submission_file","submission.xml","text/xml",
+                    goodXml.replace("</data>","<unexpected>synthetic</unexpected></data>")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            try {
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",withMobileAuthentication(authorization,reserve).state());
+            } finally {
+                parts.set("xml_submission_file",goodXmlPart);
+            }
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?",Integer.class,work));
+            assertEquals("READY",jdbcTemplate.queryForObject(
+                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+            // Each negative case has its own matching persisted wire commitment.
+            // Reject the content itself, not just a mismatch with the wire hash.
+            for (String invalidXml : List.of(
+                    goodXml.replace(signedIdentity.sourceInstanceId(), "uuid:" + UUID.randomUUID()),
+                    goodXml.replace(newInstance, "uuid:" + UUID.randomUUID()),
+                    goodXml.replace("version=\"2\"", "version=\"1\""),
+                    goodXml.replace("</data>", "<unexpected>synthetic</unexpected></data>"),
+                    goodXml.replace("</name>", "</name><name>duplicate</name>"),
+                    goodXml.replace("<followUpNote></followUpNote>", "<followUpNote>unexpected edit</followUpNote>"))) {
+                assertNotEquals(goodXml, invalidXml);
+                parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file", "submission.xml", "text/xml",
+                        invalidXml.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                String invalidWire = org.odk.platform.service.ProtectedSubmissionCommitment.fromMultipart(wireBinding, parts);
+                jdbcTemplate.update("""
+                        INSERT INTO protected_submission_attempts
+                        (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                         source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                        VALUES (?,?,?,?,?,?,?,?,?,?)
+                        """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
+                        v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
+                        signedIdentity.targetFormVersionId(), formId, newInstance, invalidWire);
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization, provenance).state());
+                } finally {
+                    jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+                    parts.set("xml_submission_file", goodXmlPart);
+                }
+            }
+            jdbcTemplate.update("""
+                    INSERT INTO protected_submission_attempts
+                    (work_item_id, attempt_id, client_request_id, project_id, actor_id,
+                     source_submission_id, target_form_version_id, form_id, instance_id, wire_sha256)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """, work, attemptId, UUID.randomUUID(), TEST_PROJECT_ID,
+                    v2Envelope.scope().mapping().intendedActorId(), signedIdentity.sourceSubmissionId(),
+                    signedIdentity.targetFormVersionId(), formId, newInstance, wire);
+            try {
+                // Hold the original row as protected intake would. Evidence
+                // rehearsal must wait for the source mutation to finish.
+                var sourceProbeStarted = new java.util.concurrent.CountDownLatch(1);
+                var sourceProbeFinished = new java.util.concurrent.CountDownLatch(1);
+                var sourceProbePool = java.util.concurrent.Executors.newSingleThreadExecutor();
+                try {
+                    var sourceProbe = consumptionRollback.execute(tx -> {
+                        assertEquals(signedIdentity.sourceSubmissionId(), jdbcTemplate.queryForObject(
+                                "SELECT id FROM submissions WHERE id=? FOR UPDATE", UUID.class,
+                                signedIdentity.sourceSubmissionId()));
+                        var pending = sourceProbePool.submit(() -> {
+                            sourceProbeStarted.countDown();
+                            try {
+                                return withMobileAuthentication(authorization, provenance);
+                            } finally {
+                                sourceProbeFinished.countDown();
+                            }
+                        });
+                        try {
+                            assertTrue(sourceProbeStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                            assertFalse(sourceProbeFinished.await(250, java.util.concurrent.TimeUnit.MILLISECONDS),
+                                    "Amendment provenance must wait for the original-submission lock");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                        return pending;
+                    });
+                    assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY",
+                            sourceProbe.get(30, java.util.concurrent.TimeUnit.SECONDS).state());
+                } finally {
+                    sourceProbePool.shutdownNow();
+                    assertTrue(sourceProbePool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS));
+                }
+                // The ordinary protected amendment gate rejects previously
+                // archived originals. Identical source XML alone is insufficient.
+                UUID archivedRevision = UUID.randomUUID();
+                jdbcTemplate.update("""
+                        INSERT INTO submission_versions
+                        (id, submission_id, version_number, xml_content, instance_id, submitted_at)
+                        SELECT ?, id, 1, xml_content, instance_id, CURRENT_TIMESTAMP
+                        FROM submissions WHERE id=?
+                        """, archivedRevision, signedIdentity.sourceSubmissionId());
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization, provenance).state());
+                    assertTrue(withMobileAuthentication(authorization, () ->
+                            mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                                    v2Request)).isEmpty());
+                } finally {
+                    jdbcTemplate.update("DELETE FROM submission_versions WHERE id=?", archivedRevision);
+                }
+                var verifiedProvenance = withMobileAuthentication(authorization, provenance);
+                assertEquals("MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY", verifiedProvenance.state());
+                assertFalse(verifiedProvenance.canSubmit());
+                assertFalse(verifiedProvenance.canTransfer());
+                assertFalse(verifiedProvenance.canReadHistoricalAnswers());
+                String originalXmlBefore = jdbcTemplate.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId());
+                java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                        accept = () -> {
+                    try {
+                        return explicitAcceptance.rehearseExplicitAcceptanceV2(TEST_PROJECT_ID,work,v2Envelope,
+                                consumptionReceipt,attemptId,deliveryCommitment,parts);
+                    } catch (java.io.IOException failed) {
+                        throw new java.io.UncheckedIOException(failed);
+                    }
+                };
+                java.util.function.Supplier<org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence>
+                        recoverCompletion = () -> explicitAcceptance.recoverExplicitCompletionV2(
+                                TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId);
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,recoverCompletion).state());
+                var acceptance = withMobileAuthentication(authorization,accept);
+                assertEquals("MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY",acceptance.state());
+                assertFalse(acceptance.canSubmit());
+                assertFalse(acceptance.canReadHistoricalAnswers());
+                // A second fresh transaction must see the original READY
+                // work and unchanged bound attempt, not the temporary child.
+                assertEquals(acceptance,withMobileAuthentication(authorization,accept));
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,recoverCompletion).state());
+                assertEquals(0,jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                        WHERE receipt_id=? OR attempt_id=? OR work_item_id=?
+                        """,Integer.class,consumptionReceipt.receiptId(),attemptId,work));
+                assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                        withMobileAuthentication(authorization,() ->
+                                explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,
+                                        v2Envelope,fabricatedReceipt,attemptId)).state());
+                assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                assertEquals(0,jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                assertEquals("READY",jdbcTemplate.queryForObject(
+                        "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                assertEquals(1,jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM protected_submission_attempts
+                        WHERE attempt_id=? AND wire_sha256=? AND accepted_submission_id IS NULL
+                        """,Integer.class,attemptId,wire));
+                parts.set("xml_submission_file",new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file","submission.xml","text/xml",
+                        goodXml.replace("</data>","<unexpected>synthetic</unexpected></data>")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                try {
+                    assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                            withMobileAuthentication(authorization,accept).state());
+                } finally {
+                    parts.set("xml_submission_file",goodXmlPart);
+                }
+                // Even a genuine reserved attempt and byte-exact bound package
+                // cannot turn an inert V2 receipt into submission authority.
+                var boundIntake = HttpRequest.newBuilder(localUri(projectBase + "/submission"))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Authorization", authorization)
+                        .header("X-DataCollector-Work-Item-Id", work.toString())
+                        .header("X-DataCollector-Attempt-Id", attemptId.toString())
+                        .header("Content-Type", "multipart/form-data; boundary=m3Boundary")
+                        .POST(HttpRequest.BodyPublishers.ofString(multipartM3(goodXml)
+                                .replace("filename=\"record.xml\"", "filename=\"submission.xml\""),
+                                StandardCharsets.UTF_8)).build();
+                var deniedBoundIntake = client.send(boundIntake, HttpResponse.BodyHandlers.ofString());
+                assertEquals(409, deniedBoundIntake.statusCode(), deniedBoundIntake.body());
+                assertTrue(deniedBoundIntake.body().contains("Explicit amendment acceptance unavailable"));
+                assertEquals(0, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submissions WHERE instance_id=?", Integer.class, newInstance));
+                assertEquals(0, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",
+                        Integer.class, signedIdentity.sourceSubmissionId()));
+                assertEquals("READY", jdbcTemplate.queryForObject(
+                        "SELECT state FROM record_work_items WHERE id=?", String.class, work));
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                consumptionReceipt, attemptId, "0".repeat(64), parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                consumptionReceipt, attemptId, null, parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                fabricatedReceipt, attemptId, deliveryCommitment, parts)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseSubmissionV2(TEST_PROJECT_ID, work, v2Envelope,
+                                consumptionReceipt, UUID.randomUUID(), deliveryCommitment, parts)).state());
+                parts.set("xml_submission_file", new org.springframework.mock.web.MockMultipartFile(
+                        "xml_submission_file", "submission.xml", "text/xml",
+                        "<data>changed</data>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY",
+                        withMobileAuthentication(authorization, provenance).state());
+                assertEquals(0, jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM protected_submission_attempts
+                        WHERE attempt_id=? AND accepted_submission_id IS NOT NULL
+                        """, Integer.class, attemptId));
+                if (committedQualification) {
+                    parts.set("xml_submission_file",goodXmlPart);
+                    // Acceptance will be committed by the disposable HTTP
+                    // controller using the real multipart parser and Basic filter.
+                    // A test-classpath-only transport contract: real Basic auth,
+                    // exact metadata, no-store, and no answer or child-ID response.
+                    var query = java.util.Map.of("receiptId",consumptionReceipt.receiptId().toString(),
+                            "requestId",consumptionReceipt.requestId().toString(),
+                            "attemptId",attemptId.toString(),"wireSha256",wire,
+                            "envelopeSha256",java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                                    .digest(org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.canonicalBytes(v2Envelope.scope()))),
+                            "signatureSha256",java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                                    .digest(Base64.getUrlDecoder().decode(v2Envelope.signatureBase64Url()))));
+                    syntheticCompletionHttp.register(new SyntheticCompletionController.Fixture(
+                            TEST_PROJECT_ID,work,v2Envelope,consumptionReceipt,attemptId,deliveryCommitment,query));
+                    org.odk.platform.service.ExplicitMappingMobileSignatureEvidenceService.Evidence recovered;
+                    try {
+                        String acceptanceUrl = projectBase + "/u06-synthetic-acceptance/" + work;
+                        String multipart = multipartM3(goodXml)
+                                .replace("filename=\"record.xml\"", "filename=\"submission.xml\"");
+                        java.util.function.BiFunction<UUID,String,HttpRequest.Builder> upload = (attempt,uploadBody) ->
+                                HttpRequest.newBuilder(localUri(acceptanceUrl)).timeout(Duration.ofSeconds(20))
+                                        .header("X-DataCollector-Attempt-Id",attempt.toString())
+                                        .header("X-U06-Synthetic-Receipt-Id",consumptionReceipt.receiptId().toString())
+                                        .header("Content-Type","multipart/form-data; boundary=m3Boundary")
+                                        .POST(HttpRequest.BodyPublishers.ofString(uploadBody,StandardCharsets.UTF_8));
+                        assertEquals(401,client.send(upload.apply(attemptId,multipart).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        assertEquals(409,client.send(upload.apply(UUID.randomUUID(),multipart)
+                                .header("Authorization",authorization).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        assertEquals(409,client.send(upload.apply(attemptId,multipart.replace(
+                                "synthetic edited answer","different synthetic answer"))
+                                .header("Authorization",authorization).build(),
+                                HttpResponse.BodyHandlers.discarding()).statusCode());
+                        // Read the durable, exact-bound state independently of the
+                        // HTTP response. Run this before publication and again
+                        // after the device's interrupted request, before retry.
+                        java.util.concurrent.Callable<Void> verifyPending = () -> {
+                            assertEquals("READY",jdbcTemplate.queryForObject(
+                                    "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                            assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                                    "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                            assertEquals(0,jdbcTemplate.queryForObject(
+                                    "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                            assertEquals(0,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence
+                                    WHERE receipt_id=? OR attempt_id=? OR work_item_id=?
+                                    """,Integer.class,consumptionReceipt.receiptId(),attemptId,work));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM protected_submission_attempts WHERE work_item_id=?
+                                    """,Integer.class,work));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM protected_submission_attempts
+                                    WHERE work_item_id=? AND attempt_id=? AND wire_sha256=? AND instance_id=?
+                                      AND accepted_submission_id IS NULL
+                                    """,Integer.class,work,attemptId,wire,newInstance));
+                            assertEquals(1,jdbcTemplate.queryForObject("""
+                                    SELECT COUNT(*) FROM typed_mapping_consumption_claims
+                                    WHERE receipt_id=? AND request_id=? AND recommendation_id=? AND grant_id=?
+                                    """,Integer.class,consumptionReceipt.receiptId(),consumptionReceipt.requestId(),
+                                    consumptionReceipt.recommendationId(),consumptionReceipt.grantId()));
+                            assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",
+                                    withMobileAuthentication(authorization,recoverCompletion).state());
+                            return null;
+                        };
+                        verifyPending.call();
+                        String bridgeDir = System.getProperty("u06.synthetic.device.bridge");
+                        boolean deviceUpload = Boolean.getBoolean("u06.synthetic.device.upload");
+                        if (deviceUpload) {
+                            if (bridgeDir == null || bridgeDir.isBlank())
+                                throw new IllegalStateException("Disposable device bridge required");
+                            // Device mode publishes a still-READY synthetic fixture only
+                            // after the runner has built and installed its test APKs.
+                            // Disposable test runner only. Export no answers or private signing keys.
+                            var dir = java.nio.file.Path.of(bridgeDir);
+                            if (!java.nio.file.Files.isDirectory(dir))
+                                throw new IllegalStateException("Synthetic bridge directory required");
+                            var fixture = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                            fixture.put("port",port);
+                            fixture.put("deviceUpload",deviceUpload);
+                            fixture.put("requiresInterruptedIngress",true);
+                            fixture.put("xmlSha256",java.util.HexFormat.of().formatHex(
+                                    MessageDigest.getInstance("SHA-256").digest(goodXmlPart.getBytes())));
+                            fixture.put("project",TEST_PROJECT_ID.toString());
+                            fixture.put("work",work.toString());
+                            fixture.put("actor",v2Envelope.scope().mapping().intendedActorId().toString());
+                            fixture.put("source",signedIdentity.sourceSubmissionId().toString());
+                            fixture.put("target",signedIdentity.targetFormVersionId().toString());
+                            fixture.put("sourceInstance",signedIdentity.sourceInstanceId());
+                            fixture.put("instance",newInstance);
+                            fixture.put("sourceXmlSha256",signedIdentity.sourceXmlSha256());
+                            fixture.put("sourceXFormSha256",signedIdentity.sourceXFormSha256());
+                            fixture.put("targetXFormSha256",signedIdentity.targetXFormSha256());
+                            fixture.put("grant",consumptionReceipt.grantId().toString());
+                            fixture.put("recommendation",consumptionReceipt.recommendationId().toString());
+                            fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+                            fixture.set("query",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(query));
+                            syntheticCompletionHttp.armInterruptedIngress(work);
+                            java.nio.file.Files.writeString(dir.resolve("fixture.pending"),fixture.toString(),
+                                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                            java.nio.file.Files.move(dir.resolve("fixture.pending"),dir.resolve("fixture.json"),
+                                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            long deadline = System.nanoTime() + java.time.Duration.ofMinutes(45).toNanos();
+                            // The runner must first observe a genuine truncated
+                            // TLS request at the disposable ingress. It then
+                            // signals this JVM, which checks the independent
+                            // database oracle before allowing the next process
+                            // to retry the same reserved package. No grant is
+                            // renewed and no signing lifetime is extended.
+                            while (!java.nio.file.Files.isRegularFile(dir.resolve("ingress.interrupted")) &&
+                                    System.nanoTime()<deadline) Thread.sleep(200);
+                            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("ingress.interrupted")),
+                                    "Device must interrupt one incomplete explicit amendment request");
+                            assertFalse(java.nio.file.Files.exists(dir.resolve("device.passed")));
+                            verifyPending.call();
+                            assertFalse(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
+                                    "Incomplete ingress must not trigger committed acceptance");
+                            syntheticCompletionHttp.releaseInterruptedIngress(work);
+                            java.nio.file.Files.writeString(dir.resolve("retry.pending"),"READY_UNCHANGED\n",
+                                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                            java.nio.file.Files.move(dir.resolve("retry.pending"),dir.resolve("retry.approved"),
+                                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
+                                    System.nanoTime()<deadline) Thread.sleep(500);
+                            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),
+                                    "Connected synthetic completion device did not finish");
+                            assertTrue(syntheticCompletionHttp.verifiedResponseWasDelayed(work),
+                                    "Device must interrupt one independently verified recovery response");
+                        } else {
+                            // Exercise the same test-only barrier and pending oracle
+                            // in ordinary H2/PostgreSQL CI, without a device bridge.
+                            syntheticCompletionHttp.armInterruptedIngress(work);
+                            assertEquals(409,client.send(upload.apply(attemptId,multipart)
+                                    .header("Authorization",authorization).build(),
+                                    HttpResponse.BodyHandlers.discarding()).statusCode());
+                            verifyPending.call();
+                            syntheticCompletionHttp.releaseInterruptedIngress(work);
+                            // Ordinary qualification still uses a real loopback
+                            // HTTP timeout after committed acceptance.
+                            assertThrows(java.net.http.HttpTimeoutException.class, () ->
+                                    client.send(upload.apply(attemptId,multipart)
+                                            .header("Authorization",authorization)
+                                            .header("X-U06-Synthetic-Delay-Acceptance","once").build(),
+                                            HttpResponse.BodyHandlers.discarding()));
+                        }
+                        assertTrue(syntheticCompletionHttp.acceptanceResponseWasDelayed(work),
+                                "Timeout must occur after committed synthetic acceptance");
+                        assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                                "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                        assertEquals(1,jdbcTemplate.queryForObject(
+                                "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE work_item_id=?",
+                                Integer.class,work));
+                        // No repeat submission is needed to recover completion.
+                        recovered = withMobileAuthentication(authorization,recoverCompletion);
+                        String completionUrl = projectBase + "/u06-synthetic-completion/" + work;
+                        var requestJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(query);
+                        var httpRecovery = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                                .header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+                        var httpResult = client.send(httpRecovery,HttpResponse.BodyHandlers.ofString());
+                        assertEquals(200,httpResult.statusCode(),httpResult.body());
+                        assertTrue(httpResult.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
+                        var httpBody = new com.fasterxml.jackson.databind.ObjectMapper().readTree(httpResult.body());
+                        assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",httpBody.get("state").asText());
+                        assertEquals(3,httpBody.size());
+                        assertFalse(httpBody.get("canSubmit").asBoolean());
+                        assertFalse(httpBody.get("canReadHistoricalAnswers").asBoolean());
+                        assertEquals(httpResult.body(),client.send(httpRecovery,HttpResponse.BodyHandlers.ofString()).body());
+                        var wrong = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                                .header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson.replace(wire,"0".repeat(64)))).build();
+                        assertEquals(409,client.send(wrong,HttpResponse.BodyHandlers.ofString()).statusCode());
+                        var anonymous = HttpRequest.newBuilder(localUri(completionUrl))
+                                .timeout(Duration.ofSeconds(20)).header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+                        assertEquals(401,client.send(anonymous,HttpResponse.BodyHandlers.ofString()).statusCode());
+                        if (bridgeDir != null && !bridgeDir.isBlank() && !deviceUpload) {
+                            // Disposable test runner only. Export no answers or private signing keys.
+                            var dir = java.nio.file.Path.of(bridgeDir);
+                            if (!java.nio.file.Files.isDirectory(dir))
+                                throw new IllegalStateException("Synthetic bridge directory required");
+                            var fixture = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                            fixture.put("port",port);
+                            fixture.put("project",TEST_PROJECT_ID.toString());
+                            fixture.put("work",work.toString());
+                            fixture.put("actor",v2Envelope.scope().mapping().intendedActorId().toString());
+                            fixture.put("source",signedIdentity.sourceSubmissionId().toString());
+                            fixture.put("target",signedIdentity.targetFormVersionId().toString());
+                            fixture.put("sourceInstance",signedIdentity.sourceInstanceId());
+                            fixture.put("instance",newInstance);
+                            fixture.put("sourceXmlSha256",signedIdentity.sourceXmlSha256());
+                            fixture.put("sourceXFormSha256",signedIdentity.sourceXFormSha256());
+                            fixture.put("targetXFormSha256",signedIdentity.targetXFormSha256());
+                            fixture.put("grant",consumptionReceipt.grantId().toString());
+                            fixture.put("recommendation",consumptionReceipt.recommendationId().toString());
+                            fixture.put("syntheticBasic",authorization.substring("Basic ".length()));
+                            fixture.set("query",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(query));
+                            java.nio.file.Files.writeString(dir.resolve("fixture.pending"),fixture.toString(),
+                                    java.nio.file.StandardOpenOption.CREATE_NEW);
+                            java.nio.file.Files.move(dir.resolve("fixture.pending"),dir.resolve("fixture.json"),
+                                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            long deadline = System.nanoTime() + java.time.Duration.ofMinutes(45).toNanos();
+                            while (!java.nio.file.Files.isRegularFile(dir.resolve("device.passed")) &&
+                                    System.nanoTime()<deadline) Thread.sleep(500);
+                            assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("device.passed")),
+                                    "Connected synthetic completion device did not finish");
+                            assertTrue(syntheticCompletionHttp.verifiedResponseWasDelayed(work),
+                                    "Device must interrupt one independently verified recovery response");
+                        }
+                    } finally { syntheticCompletionHttp.remove(work); }
+
+                    assertEquals("MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY",recovered.state());
+                    assertFalse(recovered.canSubmit());
+                    assertFalse(recovered.canReadHistoricalAnswers());
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,v2Envelope,
+                                    fabricatedReceipt,attemptId)).state());
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,v2Envelope,
+                                    consumptionReceipt,UUID.randomUUID())).state());
+                    assertEquals(originalXmlBefore,jdbcTemplate.queryForObject(
+                            "SELECT xml_content FROM submissions WHERE id=?",String.class,signedIdentity.sourceSubmissionId()));
+                    assertEquals("COMPLETED",jdbcTemplate.queryForObject(
+                            "SELECT state FROM record_work_items WHERE id=?",String.class,work));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,signedIdentity.sourceSubmissionId()));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE receipt_id=? AND attempt_id=?",
+                            Integer.class,consumptionReceipt.receiptId(),attemptId));
+                    // Exact HTTP replay acknowledges existing completion only.
+                    var replay = client.send(boundIntake,HttpResponse.BodyHandlers.ofString());
+                    assertEquals(201,replay.statusCode(),replay.body());
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,newInstance));
+                    assertEquals(1,jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    var wrongSignature = new org.odk.platform.service.ExplicitMappingConsentBoundEnvelope.Envelope(
+                            v2Envelope.scope(),java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[64]));
+                    assertEquals("BLOCKED_EXPLICIT_COMPLETION_EVIDENCE",withMobileAuthentication(authorization,() ->
+                            explicitAcceptance.recoverExplicitCompletionV2(TEST_PROJECT_ID,work,wrongSignature,
+                                    consumptionReceipt,attemptId)).state());
+                    var changedReplay = HttpRequest.newBuilder(localUri(projectBase + "/submission"))
+                            .timeout(Duration.ofSeconds(20)).header("Authorization",authorization)
+                            .header("X-DataCollector-Work-Item-Id",work.toString())
+                            .header("X-DataCollector-Attempt-Id",attemptId.toString())
+                            .header("Content-Type","multipart/form-data; boundary=m3Boundary")
+                            .POST(HttpRequest.BodyPublishers.ofString(multipartM3(
+                                    goodXml.replace("synthetic edited answer","changed synthetic answer"))
+                                    .replace("filename=\"record.xml\"","filename=\"submission.xml\""),
+                                    StandardCharsets.UTF_8)).build();
+                    assertEquals(409,client.send(changedReplay,HttpResponse.BodyHandlers.ofString()).statusCode());
+                    if ("PostgreSQL".equals(jdbcTemplate.execute(
+                            (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                                    connection.getMetaData().getDatabaseProductName()))) {
+                        for (String mutation : List.of(
+                                "UPDATE typed_mapping_v2_completion_evidence SET wire_sha256=wire_sha256 WHERE receipt_id=?",
+                                "DELETE FROM typed_mapping_v2_completion_evidence WHERE receipt_id=?")) {
+                            assertThrows(org.springframework.dao.DataAccessException.class,
+                                    () -> jdbcTemplate.update(mutation,consumptionReceipt.receiptId()));
+                        }
+                        assertThrows(org.springframework.dao.DataAccessException.class,() ->
+                                jdbcTemplate.execute("TRUNCATE TABLE typed_mapping_v2_completion_evidence"));
+                    }
+                    assertEquals(recovered,withMobileAuthentication(authorization,recoverCompletion));
+                    return;
+                }
+            } finally {
+                // The committed synthetic case intentionally retains immutable
+                // evidence until the integration database is destroyed.
+                if (Integer.valueOf(0).equals(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM typed_mapping_v2_completion_evidence WHERE attempt_id=?",Integer.class,attemptId)))
+                    jdbcTemplate.update("DELETE FROM protected_submission_attempts WHERE attempt_id=?", attemptId);
+            }
+        }
+        if (mobileWins) {
+            jdbcTemplate.update("INSERT INTO typed_mapping_key_revocations (key_id, revoked_by, reason) VALUES (?, ?, 'SECURITY')",
+                    keyId, candidate.independentSignerId());
+            try {
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+                assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                        mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+                assertTrue(withMobileAuthentication(authorization, () ->
+                        mobileSignature.recoverCommittedReceiptV2(TEST_PROJECT_ID, work, v2Envelope,
+                                v2Request)).isEmpty());
+            } finally {
+                jdbcTemplate.update("DELETE FROM typed_mapping_key_revocations WHERE key_id=?", keyId);
+            }
+        }
+
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> consume.apply(consumptionRequest)));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> consume.apply(UUID.randomUUID())));
+        assertEquals(mobileWins ? 0 : 1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_explicit_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+        assertEquals(mobileWins ? 1 : 0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_consent_bound_consumptions WHERE recommendation_id=?",
+                Integer.class, rec));
+
+        var withdrawReason = org.odk.platform.service.ExplicitMappingVerifiedConsentLedger.WithdrawalReason.SECURITY;
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                withWebAuthentication(f.reviewerToken(), () -> verifiedConsent.withdraw(
+                        TEST_PROJECT_ID, work, rec, f.reviewerToken(), independentDigest, withdrawReason)));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.signerToken(),
+                () -> verifiedConsent.withdraw(TEST_PROJECT_ID, work, rec, f.signerToken(),
+                        "9".repeat(64), withdrawReason)));
+        var verifiedWithdrawal = withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason));
+        assertEquals(verifiedWithdrawal, withWebAuthentication(f.signerToken(), () -> verifiedConsent.withdraw(
+                TEST_PROJECT_ID, work, rec, f.signerToken(), independentDigest, withdrawReason)));
+        assertFalse(verifiedWithdrawal.canTransfer());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.rehearseRestrictedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+        assertEquals("BLOCKED_MOBILE_SIGNATURE_OR_REGISTRY", withMobileAuthentication(authorization, () ->
+                mobileSignature.inspectCommittedV2(TEST_PROJECT_ID, work, v2Envelope, consumptionReceipt)).state());
+        assertFalse(withWebAuthentication(f.signerToken(), currentConsent));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent WHERE recommendation_id=?", Integer.class, rec));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_verified_consent_withdrawals WHERE recommendation_id=?", Integer.class, rec));
+
+        // Production PostgreSQL migrations enforce append-only history.
+        // H2 is a disposable schema mirror and does not implement PL/pgSQL triggers.
+        String databaseProduct = jdbcTemplate.execute(
+                (org.springframework.jdbc.core.ConnectionCallback<String>) connection ->
+                        connection.getMetaData().getDatabaseProductName());
+        if ("PostgreSQL".equals(databaseProduct)) {
+            for (String table : List.of("typed_mapping_verified_consent",
+                    "typed_mapping_verified_consent_withdrawals",
+                    "typed_mapping_consumption_claims",
+                    mobileWins ? "typed_mapping_consent_bound_consumptions" : "typed_mapping_explicit_consumptions",
+                    "typed_mapping_consent_bound_registry")) {
+                for (String mutation : List.of(
+                        "UPDATE " + table + " SET recommendation_id=recommendation_id WHERE recommendation_id=?",
+                        "DELETE FROM " + table + " WHERE recommendation_id=?")) {
+                    var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                            () -> jdbcTemplate.update(mutation, rec));
+                    assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                            rejected.toString());
+                }
+                var rejected = assertThrows(org.springframework.dao.DataAccessException.class,
+                        () -> jdbcTemplate.execute("TRUNCATE TABLE " + table + " CASCADE"));
+                assertTrue(rejected.getMostSpecificCause().getMessage().contains("Verified consent ledger"),
+                        rejected.toString());
+                assertEquals(1, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM " + table + " WHERE recommendation_id=?", Integer.class, rec));
+            }
+        }
+
+        var withdrawal = mapper.createObjectNode();
+        withdrawal.put("consentEvidenceSha256", consentEvidence.get("evidenceSha256").asText());
+        withdrawal.put("reason", "CONSENT_WITHDRAWN");
+        var withdrawn = m3d4b2Post(consentUrl + "/withdraw", f.signerToken(), withdrawal.toString());
+        assertEquals(200, withdrawn.statusCode(), withdrawn.body());
+        assertEquals(withdrawn.body(), m3d4b2Post(consentUrl + "/withdraw", f.signerToken(), withdrawal.toString()).body());
+        assertEquals("WITHDRAWN_NO_GRANT", mapper.readTree(m3d4b2Post(consentUrl + "/inspect",
+                f.signerToken(), scope.toString()).body()).get("state").asText());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                inspectExplicitAuthorizationAsWebUser(TEST_PROJECT_ID, work, rec,
+                        f.signerToken(), authorizationScope));
+        assertEquals(409, m3d4b2Post(consentUrl, f.signerToken(), attestation.toString()).statusCode());
+        assertEquals("BLOCKED_EXPLICIT_CONTEXT_OR_REGISTRY_UNAVAILABLE",
+                withWebAuthentication(f.signerToken(), verifyExplicit).state());
+        var denial = mapper.createObjectNode();
+        denial.put("clientRequestId", "explicit-veto-" + UUID.randomUUID());
+        denial.put("reasonCode", "CONSENT_UNCLEAR");
+        denial.put("recommendationEvidenceSha256", f.recommendationSha256());
+        assertEquals(201, m3d4b2Post(m3d4b2bUrl(f), f.signerToken(), denial.toString()).statusCode());
+        assertEquals(409, m3d4b2Post(base + "/explicit-endorsement", f.signerToken(), endorse.toString()).statusCode());
+        rule.put("targetPath", "/data/another");
+        assertEquals(409, m3d4b2Post(url, f.signerToken(), body.toString()).statusCode());
+        rule.put("targetPath", "/data/name");
+        body.put("sourceXFormSha256", "0".repeat(64));
+        assertEquals(409, m3d4b2Post(url, f.signerToken(), body.toString()).statusCode());
+    }
+
     @Test
     void m3d4b2b2bChangedRecommendationOrFinalDenialVetoesNativeProof()
             throws Exception {
@@ -3048,12 +5114,25 @@ class OpenRosaRealHttpIntegrationTest {
             String proposalHash, String reviewHash, String keyHash) {}
 
     private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal() throws Exception {
+        return m3d4c2b2b1ReviewedProposal(null);
+    }
+
+    private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal(java.security.KeyPair syntheticKey) throws Exception {
+        return m3d4c2b2b1ReviewedProposal(syntheticKey,TEST_PROJECT_ID,"ROTATION_REVIEW");
+    }
+
+    private M3D4C2B2B1Fixture m3d4c2b2b1ReviewedProposal(java.security.KeyPair syntheticKey,
+            UUID project, String purpose) throws Exception {
         String proposer = m3d4bReviewerToken();
         String reviewer = m3d4b2bFinalSignerToken();
         String witness = m3d4c2b2b1WitnessToken();
         String keyId = "ceremony-untrusted-" + UUID.randomUUID();
-        var proposed = m3d4b2Post(m3d4c2b2aKeyReviewUrl(), proposer,
-            m3d4c2b2aProposal(keyId, "p-" + UUID.randomUUID()).toString());
+        var proposalBody = m3d4c2b2aProposal(keyId, "p-" + UUID.randomUUID());
+        proposalBody.put("purpose",purpose);
+        String enrollmentUrl = m3d4c2b2aKeyReviewUrl().replace(TEST_PROJECT_ID.toString(),project.toString());
+        if (syntheticKey != null) proposalBody.put("publicKeySpkiBase64Url",
+                Base64.getUrlEncoder().withoutPadding().encodeToString(syntheticKey.getPublic().getEncoded()));
+        var proposed = m3d4b2Post(enrollmentUrl, proposer, proposalBody.toString());
         assertEquals(201, proposed.statusCode(), proposed.body());
         var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
         var json = mapper.readTree(proposed.body());
@@ -3063,7 +5142,7 @@ class OpenRosaRealHttpIntegrationTest {
         payload.put("disposition", "REQUIRES_OFFLINE_KEY_CEREMONY");
         payload.put("requestEvidenceSha256", proposalHash);
         var reviewed = m3d4b2Post(
-            m3d4c2b2aKeyReviewUrl() + "/" + id + "/reviews",
+            enrollmentUrl + "/" + id + "/reviews",
             reviewer, payload.toString());
         assertEquals(201, reviewed.statusCode(), reviewed.body());
         var review = mapper.readTree(reviewed.body());
@@ -3149,6 +5228,258 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(0, jdbcTemplate.queryForObject("""
             SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id = ?
             """, Integer.class, f.keyId()));
+    }
+
+    @Test
+    void custodyPossessionConsumesOneDurableNonceWithoutActivatingTrust() throws Exception {
+        exerciseCustodyActivation(TEST_PROJECT_ID,"ROTATION_REVIEW");
+    }
+
+    @Test
+    void custodyInitialAndCompromiseActivationAreRollbackOnly() throws Exception {
+        // Isolate these cases from other tests' synthetic trust keys.
+        m3d4bReviewerToken();
+        m3d4b2bFinalSignerToken();
+        m3d4c2b2b1WitnessToken();
+        for (String purpose : List.of("NEW_PROJECT_PILOT","COMPROMISE_REPLACEMENT")) {
+            UUID project = UUID.randomUUID();
+            UUID owner = ensureFixtureOwner();
+            jdbcTemplate.update("""
+                    INSERT INTO projects(id,name,is_active,owner_id,created_by_id,updated_by_id)
+                    VALUES (?,'Synthetic custody isolation',TRUE,?,?,?)
+                    """,project,owner,owner,owner);
+            var members = jdbcTemplate.query("""
+                    SELECT DISTINCT m.user_id,m.role_id FROM project_members m
+                    JOIN roles r ON r.id=m.role_id
+                    WHERE m.project_id=? AND m.is_active=TRUE AND r.project_id IS NULL
+                      AND r.name IN ('PROJECT_MANAGER','PROJECT_ADMIN')
+                    """,(rs,n)->List.of(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class)),TEST_PROJECT_ID);
+            for (var member : members)
+                jdbcTemplate.update("""
+                        INSERT INTO project_members(id,project_id,user_id,role_id,assigned_by,is_active)
+                        VALUES (?,?,?,?,?,TRUE)
+                        """,UUID.randomUUID(),project,member.get(0),member.get(1),owner);
+            exerciseCustodyActivation(project,purpose);
+        }
+    }
+
+    private void exerciseCustodyActivation(UUID project, String purpose) throws Exception {
+        var key = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var f = m3d4c2b2b1ReviewedProposal(key,project,purpose);
+        var response = m3d4b2Post(m3d4c2b2b1CeremonyUrl(f.id()).replace(
+                TEST_PROJECT_ID.toString(),project.toString()), f.witnessToken(),
+                m3d4c2b2b1Body(f).toString());
+        assertEquals(201, response.statusCode(), response.body());
+        var packet = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
+        var ceremony = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
+                project, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                packet.get("commitmentSha256").asText(), "e".repeat(64));
+        var substituted = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Ceremony(
+                project, UUID.fromString(f.id()), f.keyId(), f.keyHash(),
+                packet.get("commitmentSha256").asText(), "f".repeat(64));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(substituted));
+        var challenge = custodyPossession.issue(ceremony);
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(ceremony));
+        var signer = java.security.Signature.getInstance("Ed25519");
+        signer.initSign(key.getPrivate());
+        signer.update(org.odk.platform.service.ExplicitMappingCustodyPreflight.canonicalBytes(challenge));
+        String signature = Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
+        var changed = new org.odk.platform.service.ExplicitMappingCustodyPreflight.Challenge(
+                ceremony, "1".repeat(64), challenge.issuedAt(), challenge.expiresAt());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(changed, signature));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(challenge, signature + "="));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_possessions WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Boolean> consume = () -> {
+                try {
+                    var evidence = custodyPossession.record(challenge, signature);
+                    assertTrue(evidence.proofOfPossession());
+                    assertFalse(evidence.trustedKeyRegistered());
+                    assertFalse(evidence.independentlyAttested());
+                    assertFalse(evidence.canIssueGrant());
+                    assertFalse(evidence.canSubmit());
+                    return true;
+                } catch (IllegalStateException rejected) {
+                    return false;
+                }
+            };
+            var first = pool.submit(consume);
+            var second = pool.submit(consume);
+            assertNotEquals(first.get(20, java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(20, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThrows(IllegalStateException.class, () -> custodyPossession.record(challenge, signature));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.issue(ceremony));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_possessions WHERE request_id=? AND nonce=?",
+                Integer.class, ceremony.requestId(), challenge.nonce()));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
+                Integer.class, f.keyId()));
+        // Independent verifier key and policy come from a synthetic trust
+        // configuration, not from the enrollment proposal or signed statement.
+        var verifier = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] verifierSpki = verifier.getPublic().getEncoded();
+        String verifierPin = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(verifierSpki));
+        String challengeHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(org.odk.platform.service.ExplicitMappingCustodyPreflight
+                        .canonicalBytes(challenge)));
+        String possessionHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(Base64.getUrlDecoder().decode(signature)));
+        var attestationScope = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Scope(
+                ceremony, challenge.nonce(), challengeHash, possessionHash);
+        long attested = java.time.Instant.now().getEpochSecond();
+        String provider = "synthetic-hsm";
+        String policy = "a".repeat(64);
+        var statement = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Statement(
+                attestationScope, provider, policy, "b".repeat(64), verifierPin, attested, attested+120);
+        var attestor = java.security.Signature.getInstance("Ed25519");
+        attestor.initSign(verifier.getPrivate());
+        attestor.update(org.odk.platform.service.ExplicitMappingCustodyAttestation.canonicalBytes(statement));
+        String signedAttestation = Base64.getUrlEncoder().withoutPadding().encodeToString(attestor.sign());
+        for (long invalidNow : new long[]{attested-1, attested+120}) {
+            assertFalse(org.odk.platform.service.ExplicitMappingCustodyAttestation.verify(
+                    attestationScope, statement, signedAttestation, verifierSpki, verifierPin,
+                    provider, policy, java.time.Instant.ofEpochSecond(invalidNow), attested)
+                    .verifiedAttestationSignature());
+        }
+        assertFalse(org.odk.platform.service.ExplicitMappingCustodyAttestation.verify(
+                attestationScope, statement, signedAttestation, verifierSpki, verifierPin,
+                provider, policy, java.time.Instant.ofEpochSecond(attested), attested+1)
+                .verifiedAttestationSignature());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, "wrong-provider", policy));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, "c".repeat(64)));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, key.getPublic().getEncoded(), f.keyHash(), provider, policy));
+        var mismatched = new org.odk.platform.service.ExplicitMappingCustodyAttestation.Statement(
+                attestationScope, provider, policy, "d".repeat(64), verifierPin, attested, attested+120);
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                mismatched, signedAttestation, verifierSpki, verifierPin, provider, policy));
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation + "=", verifierSpki, verifierPin, provider, policy));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_attestations WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        var attestation = custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, policy);
+        assertTrue(attestation.verifiedAttestationSignature());
+        assertFalse(attestation.trustedKeyRegistered());
+        assertFalse(attestation.canIssueGrant());
+        assertFalse(attestation.canTransfer());
+        assertFalse(attestation.canSubmit());
+        assertThrows(IllegalStateException.class, () -> custodyPossession.recordAttestation(
+                statement, signedAttestation, verifierSpki, verifierPin, provider, policy));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_custody_attestations WHERE request_id=?",
+                Integer.class, ceremony.requestId()));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",
+                Integer.class, f.keyId()));
+        // Disposable predecessor fixture. The rehearsal must perform the
+        // replacement and revocation in one rollback-only transaction.
+        UUID witnessId = jdbcTemplate.queryForObject("""
+                SELECT witness_user_id FROM typed_mapping_key_ceremony_commitments WHERE request_id=?
+                """, UUID.class, ceremony.requestId());
+        if ("NEW_PROJECT_PILOT".equals(purpose)) {
+            var initial = withWebAuthentication(f.witnessToken(), () ->
+                    activationRehearsal.rehearseInitial(statement,signedAttestation,verifierSpki,
+                            verifierPin,provider,policy,witnessId));
+            assertEquals("INITIAL_ACTIVATION_REHEARSED_ROLLBACK_ONLY",initial.state());
+            assertFalse(initial.trustedKeyRegistered());
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE project_id=?",Integer.class,project));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+        }
+        String predecessor = "synthetic-rotation-" + UUID.randomUUID();
+        var oldKey = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] oldSpki = oldKey.getPublic().getEncoded();
+        String predecessorPin = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest(oldSpki));
+        var rotationNow = java.time.Instant.now();
+        jdbcTemplate.update("""
+                INSERT INTO typed_mapping_trust_keys
+                (key_id,project_id,public_key_spki,valid_from,valid_until,registered_by)
+                VALUES (?,?,?,?,?,?)
+                """,predecessor,project,oldSpki,
+                java.sql.Timestamp.from(rotationNow.minusSeconds(60)),
+                java.sql.Timestamp.from(rotationNow.plusSeconds(600)),witnessId);
+        if ("NEW_PROJECT_PILOT".equals(purpose)) {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(), () ->
+                    activationRehearsal.rehearseInitial(statement,signedAttestation,verifierSpki,
+                            verifierPin,provider,policy,witnessId)));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+            return;
+        }
+        if ("COMPROMISE_REPLACEMENT".equals(purpose)) {
+            java.util.function.Supplier<org.odk.platform.service.ExplicitMappingTrustActivationRehearsal.Evidence>
+                    replacement = () -> activationRehearsal.rehearseCompromiseReplacement(
+                        statement,signedAttestation,verifierSpki,verifierPin,provider,policy,
+                        witnessId,predecessor,predecessorPin);
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(),replacement));
+            jdbcTemplate.update("""
+                    INSERT INTO typed_mapping_key_revocations(key_id,revoked_by,reason)
+                    VALUES (?,?,'KEY_COMPROMISE')
+                    """,predecessor,witnessId);
+            var replaced = withWebAuthentication(f.witnessToken(),replacement);
+            assertEquals("COMPROMISE_REPLACEMENT_REHEARSED_ROLLBACK_ONLY",replaced.state());
+            assertFalse(replaced.trustedKeyRegistered());
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+            assertEquals("KEY_COMPROMISE",jdbcTemplate.queryForObject(
+                    "SELECT reason FROM typed_mapping_key_revocations WHERE key_id=?",String.class,predecessor));
+            assertEquals(0,jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                    Integer.class,ceremony.requestId()));
+            return;
+        }
+        java.util.function.Supplier<org.odk.platform.service.ExplicitMappingTrustActivationRehearsal.Evidence>
+                rotation = () -> activationRehearsal.rehearseRotation(statement,signedAttestation,
+                    verifierSpki,verifierPin,provider,policy,witnessId,predecessor,predecessorPin);
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.reviewerToken(),rotation));
+        assertThrows(IllegalStateException.class, () -> withMobileAuthentication(authorization,rotation));
+        assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(), () ->
+                activationRehearsal.rehearseRotation(statement,signedAttestation,verifierSpki,verifierPin,
+                    provider,policy,witnessId,predecessor,"0".repeat(64))));
+        var rehearsed = withWebAuthentication(f.witnessToken(),rotation);
+        assertEquals("ROTATION_TRANSACTION_REHEARSED_ROLLBACK_ONLY",rehearsed.state());
+        assertFalse(rehearsed.trustedKeyRegistered());
+        assertFalse(rehearsed.canIssueGrant());
+        assertFalse(rehearsed.canSubmit());
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?",Integer.class,predecessor));
+        assertEquals(1,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,predecessor));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_activation_audit WHERE request_id=?",
+                Integer.class,ceremony.requestId()));
+        // Stale membership must fail even when the attestation remains valid.
+        jdbcTemplate.update("UPDATE project_members SET is_active=FALSE WHERE project_id=? AND user_id=?",
+                project,witnessId);
+        try {
+            assertThrows(IllegalStateException.class, () -> withWebAuthentication(f.witnessToken(),rotation));
+        } finally {
+            jdbcTemplate.update("UPDATE project_members SET is_active=TRUE WHERE project_id=? AND user_id=?",
+                    project,witnessId);
+        }
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_trust_keys WHERE key_id=?",Integer.class,f.keyId()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM typed_mapping_key_revocations WHERE key_id=?",Integer.class,predecessor));
     }
 
     @Test

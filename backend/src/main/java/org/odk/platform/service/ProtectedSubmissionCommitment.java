@@ -116,6 +116,29 @@ public final class ProtectedSubmissionCommitment {
         return fromDigests(binding, xmlSize, xmlHash, parts);
     }
 
+    /** Internal exact XML-only byte contract for the native amendment check. */
+    static String fromXmlOnly(Binding binding, byte[] xml) {
+        require(xml != null && xml.length > 0 && xml.length <= MAX_XML);
+        return fromDigests(binding, xml.length, HexFormat.of().formatHex(digest().digest(xml)),
+                new ArrayList<>());
+    }
+
+    /** Internal commitment to actual immutable native XML and one approved image.
+     * The caller must independently qualify the image, scope and native reference;
+     * this digest is not submission authority. */
+    static String fromFrozenImage(Binding binding, byte[] xml, String filename, String mime, byte[] image) {
+        require(xml != null && xml.length > 0 && xml.length <= MAX_XML &&
+                image != null && image.length >= 12 && image.length <= MAX_MEDIA);
+        try {
+            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(xml));
+        } catch (CharacterCodingException invalid) {
+            throw new IllegalArgumentException("Invalid protected XML encoding");
+        }
+        var parts = new ArrayList<Part>();
+        parts.add(new Part(filename,mime,image.length,HexFormat.of().formatHex(digest().digest(image))));
+        return fromDigests(binding,xml.length,HexFormat.of().formatHex(digest().digest(xml)),parts);
+    }
+
     /** Only use after the server has verified the actual persisted bytes and
      * attachment ownership. This is not a client-supplied manifest parser. */
     static String fromVerifiedCompletion(Binding binding, RecordWorkService.CompletionEvidence evidence) {

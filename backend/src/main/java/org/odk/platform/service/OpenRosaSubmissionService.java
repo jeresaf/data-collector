@@ -55,6 +55,11 @@ public class OpenRosaSubmissionService {
     private final SubmissionReplacementService replacementService;
     private final RecordWorkService recordWorkService;
     private final AuditService auditService;
+    private final ExplicitMappingMobileSignatureEvidenceService explicitEvidence;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    @org.springframework.beans.factory.annotation.Value("${odk.custody.explicit-acceptance-rehearsal.enabled:false}")
+    private boolean explicitAcceptanceRehearsalEnabled;
 
     @Transactional
     public Receipt receive(
@@ -258,6 +263,220 @@ public class OpenRosaSubmissionService {
 
         return new Receipt(saved, instanceId, replacement, sourceClient);
     }
+
+    /**
+     * Internal synthetic-only acceptance and acknowledgement rehearsal. Never
+     * called by receive() or a controller. No bypass flag is added to ordinary
+     * OpenRosa admission. All persistence uses the existing replacement,
+     * normalization, work-link and protected-completion services in one
+     * transaction marked rollback-only before any work. XML-only; the
+     * external/async audit dispatcher and attachment storage are not invoked.
+     */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW,
+            rollbackFor = Exception.class)
+    public ExplicitMappingMobileSignatureEvidenceService.Evidence rehearseExplicitAcceptanceV2(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
+            String expectedDeliveryCommitment, MultiValueMap<String, MultipartFile> parts) throws IOException {
+        org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        var evidence = exerciseExplicitAcceptanceInTransaction(projectId,workId,signed,receipt,attemptId,
+                expectedDeliveryCommitment,parts);
+        return "MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY".equals(evidence.state())
+                ? new ExplicitMappingMobileSignatureEvidenceService.Evidence(evidence.grantId(),
+                    "MOBILE_V2_AMENDMENT_ACCEPTANCE_REHEARSED_ROLLBACK_ONLY") : evidence;
+    }
+
+    // Private persistence core. The only production-source caller always
+    // marks its transaction rollback-only. No commit switch or public
+    // committing entry point exists. Disposable tests exercise this core
+    // inside their own isolated transaction using test-only reflection.
+    private ExplicitMappingMobileSignatureEvidenceService.Evidence exerciseExplicitAcceptanceInTransaction(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId,
+            String expectedDeliveryCommitment, MultiValueMap<String, MultipartFile> parts) throws IOException {
+        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive() ||
+                org.springframework.transaction.support.TransactionSynchronizationManager.isCurrentTransactionReadOnly() ||
+                !explicitAcceptanceRehearsalEnabled || signed == null)
+            throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+        var scope = signed.scope().mapping();
+        var identity = scope.identity();
+        var proof = explicitEvidence.rehearseSubmissionInTransaction(projectId,workId,signed,receipt,
+                attemptId,expectedDeliveryCommitment,parts);
+        if (!"MOBILE_V2_BOUND_SUBMISSION_PROVENANCE_ONLY_NO_AUTHORITY".equals(proof.state()))
+            return proof;
+
+        // The exact receipt, actor, project/form/source/work and key locks
+        // remain held. Pin the immutable XML bytes again before persistence.
+        var attempts = jdbc.query("""
+                SELECT instance_id,wire_sha256 FROM protected_submission_attempts
+                WHERE attempt_id=? AND work_item_id=? AND project_id=? AND actor_id=?
+                  AND source_submission_id=? AND target_form_version_id=?
+                  AND accepted_submission_id IS NULL
+                """,(rs,n)->new BoundPackage(rs.getString(1),rs.getString(2)),
+                attemptId,workId,projectId,scope.intendedActorId(),
+                identity.sourceSubmissionId(),identity.targetFormVersionId());
+        if (attempts.size()!=1 || parts==null || parts.size()!=1 ||
+                parts.get("xml_submission_file")==null || parts.get("xml_submission_file").size()!=1)
+            throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+        var attempt = attempts.get(0);
+        byte[] bytes;
+        var part = parts.getFirst("xml_submission_file");
+        try (var input = part.getInputStream()) {
+            bytes = input.readNBytes(8_388_609);
+        }
+        try {
+            if (bytes.length==0 || bytes.length>8_388_608 || bytes.length!=part.getSize())
+                throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+            var binding = new ProtectedSubmissionCommitment.Binding(projectId,scope.intendedActorId(),workId,
+                    identity.sourceSubmissionId(),identity.targetFormVersionId(),attemptId,attempt.instanceId(),
+                    RecordWorkService.WorkType.AMENDMENT);
+            if (!ProtectedSubmissionCommitment.fromXmlOnly(binding,bytes).equals(attempt.wireHash()))
+                throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+            String xml = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+            var envelope = xmlParser.parseEnvelope(xml);
+            AppUser actor = currentAppUser().orElseThrow();
+            Submission original = submissionRepository.findById(identity.sourceSubmissionId()).orElseThrow();
+            FormVersion target = formVersionRepository.findByIdWithFormFetch(identity.targetFormVersionId()).orElseThrow();
+            XForm form = target.getForm();
+            if (!scope.intendedActorId().equals(actor.getId()) || original.getSubmittedBy()==null ||
+                    !actor.getId().equals(original.getSubmittedBy().getId()) ||
+                    !projectId.equals(form.getProject().getId()) ||
+                    !form.getId().equals(original.getForm().getId()) ||
+                    !identity.sourceInstanceId().equals(original.getInstanceId()) ||
+                    !identity.sourceInstanceId().equals(envelope.deprecatedId()) ||
+                    !attempt.instanceId().equals(envelope.instanceId()) ||
+                    !form.getXmlns().equals(envelope.formId()) ||
+                    !target.getVersion().equals(envelope.version()) ||
+                    submissionRepository.findByFormIdAndInstanceId(form.getId(),attempt.instanceId()).isPresent())
+                throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+
+            String originalXml = original.getXmlContent();
+            var validated = validateSubmission(target,xml);
+            var processed = processingService.processValidatedSubmission(validated.jsonContent(),xml,
+                    target,actor,attempt.instanceId());
+            Instant now = Instant.now();
+            if (now.isBefore(identity.notBefore()) || !now.isBefore(identity.expiresAt()) ||
+                    !now.isBefore(scope.consentExpiresAt()) || !now.isBefore(signed.scope().consent().expiresAt()))
+                throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+            Submission child = Submission.builder().instanceId(attempt.instanceId()).xmlContent(xml)
+                    .form(form).formVersion(target).submittedBy(actor).submittedAt(now)
+                    .status("SUBMITTED").metadata(new LinkedHashMap<>()).build();
+            Submission saved = replacementService.createReplacement(original,child,identity.sourceInstanceId());
+            saved = persistenceService.persistProcessedData(saved,processed,validated.formDef(),
+                    "Explicit amendment rehearsal","REPLACED","APP_USER",actor.getId(),
+                    Map.of("rehearsal",true,"replacesSubmissionId",original.getId().toString()));
+            recordWorkService.completeIfPresent(projectId,actor,original,saved,target,workId.toString());
+            recordWorkService.acceptProtectedAttempt(attemptId,saved.getId());
+            var completion = recordWorkService.protectedAttemptStatus(projectId,workId,attemptId);
+            if (completion.state()!=RecordWorkService.AttemptState.COMPLETED_VERIFIED ||
+                    !saved.getId().equals(completion.completion().submissionId()) ||
+                    !java.util.Objects.equals(originalXml,jdbc.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,original.getId())))
+                throw new IllegalStateException("Explicit acceptance rehearsal unavailable");
+            if (jdbc.update("""
+                    INSERT INTO typed_mapping_v2_completion_evidence
+                    (receipt_id,request_id,recommendation_id,grant_id,attempt_id,work_item_id,
+                     child_submission_id,wire_sha256)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,receipt.receiptId(),receipt.requestId(),receipt.recommendationId(),
+                    receipt.grantId(),attemptId,workId,saved.getId(),attempt.wireHash())!=1)
+                throw new IllegalStateException("Explicit completion evidence unavailable");
+            var recovered = recoverExplicitCompletionInTransaction(projectId,workId,signed,receipt,attemptId);
+            if (!"MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY".equals(recovered.state()) ||
+                    recovered.canSubmit() || recovered.canReadHistoricalAnswers())
+                throw new IllegalStateException("Explicit completion evidence unavailable");
+            // A fabricated receipt must not recover the temporary completion.
+            var wrongReceipt = new ExplicitMappingConsumptionService.Receipt(UUID.randomUUID(),
+                    receipt.grantId(),receipt.recommendationId(),receipt.requestId());
+            if (!"BLOCKED_EXPLICIT_COMPLETION_EVIDENCE".equals(
+                    recoverExplicitCompletionInTransaction(projectId,workId,signed,wrongReceipt,attemptId).state()))
+                throw new IllegalStateException("Explicit completion evidence unavailable");
+            // Exercise exact replay acknowledgement against the persisted
+            // temporary child and immutable link; never execute a second write.
+            recordWorkService.verifyProtectedReplay(projectId,actor,target,attempt.instanceId(),true,
+                    workId.toString(),attemptId.toString(),saved.getId(),parts);
+            return new ExplicitMappingMobileSignatureEvidenceService.Evidence(identity.grantId(),
+                    "MOBILE_V2_AMENDMENT_PERSISTENCE_VERIFIED_NO_AUTHORITY");
+        } finally {
+            java.util.Arrays.fill(bytes,(byte)0);
+        }
+    }
+
+    /**
+     * Standalone fresh-snapshot recovery of completed evidence, not a fresh
+     * grant or resend authorization. Completion records historical acceptance;
+     * it must not require READY work or a still-unexpired original grant.
+     * No HTTP route, answer, child identifier or wire hash is returned.
+     */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED,
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public ExplicitMappingMobileSignatureEvidenceService.Evidence recoverExplicitCompletionV2(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId) {
+        return recoverExplicitCompletionInTransaction(projectId,workId,signed,receipt,attemptId);
+    }
+
+    private ExplicitMappingMobileSignatureEvidenceService.Evidence recoverExplicitCompletionInTransaction(
+            UUID projectId, UUID workId, ExplicitMappingConsentBoundEnvelope.Envelope signed,
+            ExplicitMappingConsumptionService.Receipt receipt, UUID attemptId) {
+        var blocked = new ExplicitMappingMobileSignatureEvidenceService.Evidence(null,
+                "BLOCKED_EXPLICIT_COMPLETION_EVIDENCE");
+        if (!explicitAcceptanceRehearsalEnabled || signed==null || receipt==null || attemptId==null)
+            return blocked;
+        var scope = signed.scope().mapping();
+        var identity = scope.identity();
+        AppUser actor = currentAppUser().orElseThrow(() ->
+                new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,"App User required"));
+        if (!actor.getId().equals(scope.intendedActorId()) || !projectId.equals(identity.projectId()) ||
+                !workId.equals(identity.workId()) || !identity.grantId().equals(receipt.grantId()) ||
+                !identity.recommendationId().equals(receipt.recommendationId()))
+            return blocked;
+        var rows = jdbc.query("""
+                SELECT e.child_submission_id,e.wire_sha256
+                FROM typed_mapping_v2_completion_evidence e
+                JOIN typed_mapping_consent_bound_consumptions c
+                  ON c.receipt_id=e.receipt_id AND c.request_id=e.request_id
+                 AND c.grant_id=e.grant_id AND c.recommendation_id=e.recommendation_id
+                JOIN typed_mapping_consent_bound_registry r
+                  ON r.grant_id=e.grant_id AND r.recommendation_id=e.recommendation_id
+                JOIN protected_submission_attempts a
+                  ON a.attempt_id=e.attempt_id AND a.work_item_id=e.work_item_id
+                 AND a.accepted_submission_id=e.child_submission_id AND a.wire_sha256=e.wire_sha256
+                WHERE e.receipt_id=? AND e.request_id=? AND e.grant_id=? AND e.recommendation_id=?
+                  AND e.attempt_id=? AND e.work_item_id=?
+                  AND r.project_id=? AND r.work_item_id=e.work_item_id AND r.intended_actor_id=?
+                  AND a.project_id=r.project_id AND a.actor_id=r.intended_actor_id
+                  AND a.source_submission_id=? AND a.target_form_version_id=?
+                  AND r.canonical_envelope_sha256=? AND r.signature_sha256=?
+                """,(rs,n)->new CompletionRow(rs.getObject(1,UUID.class),rs.getString(2)),
+                receipt.receiptId(),receipt.requestId(),receipt.grantId(),receipt.recommendationId(),
+                attemptId,workId,projectId,actor.getId(),identity.sourceSubmissionId(),identity.targetFormVersionId(),
+                completionDigest(ExplicitMappingConsentBoundEnvelope.canonicalBytes(signed.scope())),
+                completionDigest(java.util.Base64.getUrlDecoder().decode(signed.signatureBase64Url())));
+        if (rows.size()!=1) return blocked;
+        // Reuse the owner/assignment and exact persisted completion byte oracle.
+        // It takes form/source/work locks; no writes or fresh grant checks.
+        var status = recordWorkService.protectedAttemptStatus(projectId,workId,attemptId);
+        var row = rows.get(0);
+        if (status.state()!=RecordWorkService.AttemptState.COMPLETED_VERIFIED ||
+                status.completion()==null || !row.child().equals(status.completion().submissionId()) ||
+                !row.wire().equals(status.attempt().wireSha256()))
+            return blocked;
+        return new ExplicitMappingMobileSignatureEvidenceService.Evidence(identity.grantId(),
+                "MOBILE_V2_COMPLETION_EVIDENCE_ONLY_NO_AUTHORITY");
+    }
+
+    private static String completionDigest(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+    private record CompletionRow(UUID child,String wire) { }
+
+    private record BoundPackage(String instanceId,String wireHash) { }
 
     private SubmissionXmlParser.ValidatedSubmission validateSubmission(FormVersion formVersion, String xmlContent) {
         try {

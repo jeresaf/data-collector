@@ -2,6 +2,9 @@ name: CI Quality Gate
 
 on:
   push:
+    # This active PR branch is qualified by pull_request synchronize.
+    # Manual dispatch remains available; other branches retain push coverage.
+    branches-ignore: [feature/u06-cross-version-mapping]
   pull_request:
   workflow_dispatch:
 
@@ -46,23 +49,72 @@ jobs:
 
       - name: Resolve Maven dependencies with retry
         run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/maven-quality"
+          mkdir -p "$d"
+          # Use the default repository first; the alternatives are the same
+          # Maven Central endpoints used by the resolved security gate.
           for attempt in 1 2 3; do
-            if mvn -B -ntp -U -DskipTests dependency:go-offline; then
+            case "$attempt" in
+              1) printf '%s\n' '<settings/>' > "$d/settings.xml" ;;
+              2|3)
+                case "$attempt" in
+                  2) endpoint=https://repo1.maven.org/maven2 ;;
+                  3) endpoint=https://maven-central.storage-download.googleapis.com/maven2 ;;
+                esac
+                printf '%s\n' "<settings><mirrors><mirror><id>central-ci-alternate</id><url>$endpoint</url><mirrorOf>central</mirrorOf></mirror></mirrors></settings>" > "$d/settings.xml"
+                ;;
+            esac
+            # A cache is only a performance hint. Offline resolution must
+            # actually succeed; never skip the subsequent test suite.
+            if mvn -s "$d/settings.xml" -o -C -B -ntp -DskipTests dependency:go-offline > "$d/offline-$attempt.log" 2>&1; then
+              echo "Offline Maven dependency resolution succeeded (attempt $attempt)"
               exit 0
             fi
-
-            if [ "$attempt" -eq 3 ]; then
-              echo "Maven dependency resolution failed after 3 attempts."
-              exit 1
+            status=0
+            mvn -s "$d/settings.xml" -C -B -ntp -U -DskipTests dependency:go-offline 2>&1 | tee "$d/online-$attempt.log" || status=$?
+            if [ "$status" = 0 ]; then
+              exit 0
             fi
-
-            sleep_seconds=$((attempt * 20))
-            echo "Maven Central request failed; retrying in ${sleep_seconds}s..."
-            sleep "$sleep_seconds"
+            if [ "$attempt" = 3 ] || ! grep -Eqi 'HTTP Status: 429|status code: 429|Too Many Requests' "$d/online-$attempt.log"; then
+              exit "$status"
+            fi
+            sleep "$((attempt * 20))"
           done
+          exit 1
 
       - name: Run backend test suite
-        run: mvn -B -ntp clean test
+        run: mvn -s "$RUNNER_TEMP/maven-quality/settings.xml" -C -B -ntp clean test
+
+      - name: Package successfully resolved Maven repository for PostgreSQL
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qualified-maven"
+          git rev-parse HEAD > "$RUNNER_TEMP/qualified-maven/source-commit.txt"
+          tar --exclude='*.lastUpdated' --exclude='*.part' --exclude='*.part.lock' \
+            -C "$HOME/.m2" -czf "$RUNNER_TEMP/qualified-maven/repository.tar.gz" repository
+          cd "$RUNNER_TEMP/qualified-maven"
+          cp "$RUNNER_TEMP/maven-quality/settings.xml" settings.xml
+          sha256sum repository.tar.gz settings.xml source-commit.txt > SHA256SUMS
+
+      - name: Publish same-run Maven repository
+        uses: actions/upload-artifact@v5
+        with:
+          name: qualified-maven-${{ github.run_id }}
+          path: ${{ runner.temp }}/qualified-maven/
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Retain Maven acquisition diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: maven-quality-diagnostics
+          path: ${{ runner.temp }}/maven-quality/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload Surefire reports on failure
         if: failure()
@@ -92,14 +144,27 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
-          cache-dependency-path: backend/pom.xml
+
+      - name: Download same-run qualified Maven repository
+        uses: actions/download-artifact@v5
+        with:
+          name: qualified-maven-${{ github.run_id }}
+          path: ${{ runner.temp }}/qualified-maven
+
+      - name: Verify source and restore Maven repository
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qualified-maven"
+          sha256sum -c SHA256SUMS
+          test "$(cat source-commit.txt)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          mkdir -p "$HOME/.m2"
+          tar -xzf repository.tar.gz -C "$HOME/.m2"
 
       - name: Verify Docker
         run: docker info
 
       - name: Run real PostgreSQL migration/schema gate
-        run: mvn -B -ntp -Dtest=PostgreSqlContainerMigrationIT,OpenRosaRealHttpPostgresIT,EntityListPostgresLedgerContractIT,EntityListPostgresSchemaContractIT,EntityListPostgresRevocationRaceIT test
+        run: mvn -s "$RUNNER_TEMP/qualified-maven/settings.xml" -o -C -B -ntp -Dtest=PostgreSqlContainerMigrationIT,OpenRosaRealHttpPostgresIT,EntityListPostgresLedgerContractIT,EntityListPostgresSchemaContractIT,EntityListPostgresRevocationRaceIT test
 
       - name: Upload PostgreSQL Surefire report on failure
         if: failure()
