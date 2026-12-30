@@ -92,6 +92,17 @@ public final class ExplicitNewImageTransactionFixture {
         private final ExplicitNewImageWireProbe.QualifiedSnapshot snapshot;
         private Owned(ExplicitNewImageWireProbe.QualifiedSnapshot snapshot){this.snapshot=snapshot;}
         public MultiValueMap<String,MultipartFile> parts(){return snapshot.parts();}
+        public CompletionPin pin(UUID form,UUID clientRequest){
+            return new CompletionPin(snapshot.completionPin(form,clientRequest));
+        }
         @Override public void close(){snapshot.close();}
+    }
+    // Test-only pin held separately from the closed immutable multipart adapter.
+    public static final class CompletionPin {
+        private final ExplicitNewImageCompletionProfile.Pin pin;
+        private CompletionPin(ExplicitNewImageCompletionProfile.Pin pin){this.pin=pin;}
+        public String reconcile(RecordWorkService.AttemptStatus status){
+            return ExplicitNewImageCompletionCandidate.inspect(pin,status);
+        }
     }
 }

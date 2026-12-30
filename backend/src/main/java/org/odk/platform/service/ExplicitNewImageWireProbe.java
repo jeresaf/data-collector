@@ -72,7 +72,7 @@ final class ExplicitNewImageWireProbe {
             var proof=ExplicitNewImageXmlPackageProbe.inspectFrozen(envelope,expected,key,now,frame,
                     expectedPackageSha,targetXForm,expectedScalars,veto);
             require(proof!=null && !proof.canSubmit());
-            var result=new QualifiedSnapshot(new Evidence(wire,proof),mediaName,inventory.mime(),xml,image);
+            var result=new QualifiedSnapshot(new Evidence(wire,proof),expected,inventory,mediaName,inventory.mime(),xml,image);
             xml=null; image=null;
             return result;
         } catch(Exception rejected) {
@@ -86,11 +86,16 @@ final class ExplicitNewImageWireProbe {
 
     static final class QualifiedSnapshot implements AutoCloseable {
         private final Evidence evidence;
+        private final ExplicitNewImageApproval.Expected expected;
+        private final ExplicitNewImageInventory.Evidence inventory;
         private final byte[] xml,image;
         private final MultiValueMap<String,MultipartFile> parts;
         private boolean closed;
-        private QualifiedSnapshot(Evidence evidence,String name,String mime,byte[] xml,byte[] image) {
+        private QualifiedSnapshot(Evidence evidence,ExplicitNewImageApproval.Expected expected,
+                                  ExplicitNewImageInventory.Evidence inventory,String name,String mime,byte[] xml,byte[] image) {
             this.evidence=evidence;
+            this.expected=expected;
+            this.inventory=inventory;
             this.xml=xml;
             this.image=image;
             var map=new LinkedMultiValueMap<String,MultipartFile>();
@@ -100,6 +105,23 @@ final class ExplicitNewImageWireProbe {
         }
         Evidence evidence() { checkOpen(); return evidence; }
         MultiValueMap<String,MultipartFile> parts() { checkOpen(); return parts; }
+        // Pin both independently reserved identifiers and already qualified
+        // metadata before closing the owned snapshot. Generic completion
+        // reconciliation does not prove V2 receipt consumption.
+        ExplicitNewImageCompletionProfile.Pin completionPin(java.util.UUID form,java.util.UUID clientRequest) {
+            checkOpen();
+            var b=expected.binding();
+            var c=new ExplicitNewImageCompletionProfile.Context(b.project().toString(),b.actor().toString(),
+                    b.work().toString(),b.source().toString(),b.target().toString(),b.receipt().toString(),
+                    b.attempt().toString(),b.sourceInstance(),b.reservedInstance(),b.targetXFormSha256(),
+                    b.envelopeSha256(),b.signatureSha256(),b.revisionSha256(),form.toString(),clientRequest.toString());
+            var frozen=evidence.frozen();
+            var reference=frozen.reference();
+            return new ExplicitNewImageCompletionProfile.Pin(c,expected.scopeSha256(),inventory.inventorySha256(),
+                    reference.referenceSha256(),frozen.packageSha256(),evidence.wireSha256(),inventory.fieldPath(),
+                    reference.xmlBytes(),reference.xmlSha256(),new ExplicitNewImageCompletionProfile.Media(
+                            inventory.filename(),inventory.mime(),inventory.bytes(),inventory.sha256()));
+        }
         private void checkOpen() { if(closed) throw new IllegalStateException("Qualified snapshot closed"); }
         @Override public void close() {
             if(!closed) {

@@ -903,12 +903,14 @@ class OpenRosaRealHttpIntegrationTest {
         UUID work=UUID.fromString(mapper.readTree(created.body()).get("id").asText());
         String instance="uuid:"+UUID.randomUUID();
         String reserveUrl=projectBase+"/record-work-items/"+work+"/protected-attempt";
+        UUID requestId=UUID.randomUUID();
         var reserved=sendM3("POST",reserveUrl,mapper.writeValueAsString(java.util.Map.of(
-                "clientRequestId",UUID.randomUUID(),"instanceId",instance)),null);
+                "clientRequestId",requestId,"instanceId",instance)),null);
         assertEquals(200,reserved.statusCode(),reserved.body());
         var view=mapper.readTree(reserved.body());
         UUID actor=UUID.fromString(view.get("actorId").asText());
         UUID attempt=UUID.fromString(view.get("attemptId").asText());
+        assertEquals(requestId.toString(),view.get("clientRequestId").asText());
         var fixture=new org.odk.platform.service.ExplicitNewImageTransactionFixture(TEST_PROJECT_ID,
                 actor,work,source,target,attempt,sourceInstance,instance);
         String statusUrl=reserveUrl+"/"+attempt;
@@ -917,6 +919,19 @@ class OpenRosaRealHttpIntegrationTest {
         assertNull(fixture.open(true)); // independent late veto cannot yield writable bytes
         assertEquals("BOUND_EXACT_CONTENT_ADMISSIBLE",
                 mapper.readTree(sendM3("GET",statusUrl,null,null).body()).get("state").asText());
+
+        // Hold a pre-dispatch candidate pin derived from an independently
+        // qualified snapshot and the exact reserved form/request identifiers.
+        org.odk.platform.service.ExplicitNewImageTransactionFixture.CompletionPin pin;
+        try(var owned=fixture.open(false)){
+            assertNotNull(owned);
+            pin=owned.pin(form,requestId);
+        }
+        java.util.function.Function<String,org.odk.platform.service.RecordWorkService.AttemptStatus> statusOf=body->{
+            try{return mapper.readValue(body,org.odk.platform.service.RecordWorkService.AttemptStatus.class);}
+            catch(java.io.IOException failure){throw new java.io.UncheckedIOException(failure);}
+        };
+        assertNull(pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
 
         var request=new org.springframework.mock.web.MockHttpServletRequest("POST","/submission");
         request.addHeader("X-DataCollector-Work-Item-Id",work.toString());
@@ -961,6 +976,7 @@ class OpenRosaRealHttpIntegrationTest {
                 "SELECT accepted_submission_id FROM protected_submission_attempts WHERE attempt_id=?",UUID.class,attempt));
         assertEquals(sourceXml,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",String.class,source));
 
+        assertNull(pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
         var committed=withMobileAuthentication(authorization,()->persist.apply(false));
         var recovered=sendM3("GET",statusUrl,null,null);
         assertEquals(200,recovered.statusCode());
@@ -970,6 +986,9 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(fixture.wireSha256(),status.get("attempt").get("wireSha256").asText());
         assertEquals(1,status.get("completion").get("attachments").size());
         assertEquals(fixture.imageSha256(),status.get("completion").get("attachments").get(0).get("sha256").asText());
+        String candidate=pin.reconcile(statusOf.apply(recovered.body()));
+        assertNotNull(candidate);
+        assertTrue(candidate.matches("[0-9a-f]{64}"));
         // Lost-ack replay against fresh transaction and exact restored bytes.
         UUID replay=withMobileAuthentication(authorization,()->{
             try(var snapshot=fixture.open(false)){
@@ -980,6 +999,7 @@ class OpenRosaRealHttpIntegrationTest {
             }
         });
         assertEquals(committed.child(),replay);
+        assertEquals(candidate,pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
         assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,instance));
         assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,source));
         assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
@@ -1001,7 +1021,9 @@ class OpenRosaRealHttpIntegrationTest {
             });
             assertArrayEquals(corrupt,java.nio.file.Files.readAllBytes(committed.file()));
         } finally {java.nio.file.Files.write(committed.file(),fixture.image());}
-        assertEquals(200,sendM3("GET",statusUrl,null,null).statusCode());
+        var repaired=sendM3("GET",statusUrl,null,null);
+        assertEquals(200,repaired.statusCode());
+        assertEquals(candidate,pin.reconcile(statusOf.apply(repaired.body())));
     }
 
     @Test

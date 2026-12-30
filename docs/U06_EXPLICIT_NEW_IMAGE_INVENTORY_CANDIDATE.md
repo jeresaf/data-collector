@@ -247,3 +247,44 @@ At backend `fb2c509f721a31832b7340b786805b3101808d6f`, all three hosted workflow
 The wire probe now transfers ownership of the exact authenticated bounded XML/image snapshot to a scoped immutable multipart adapter. It never re-reads the mutable input files, cannot export the snapshot to a local file through MultipartFile, rejects access after close, and wipes its owned arrays on close. JVM copies obtained by consumers are not promised to be wiped. The existing digest-only interface keeps returning evidence, not authorization. Tests exercise attempted replacement of the original multipart and attempted mutation of adapter-returned byte copies and lists.
 
 A new disposable test-classpath fixture creates a real source and exact published image-target version, reserves and binds a protected U08 amendment via authenticated loopback HTTP, independently signs synthetic image evidence, and passes the qualified private snapshot into the existing generic protected intake under real mobile authentication. The outer transaction is first forced to roll back and checked for absence of child submission, archive, link, attachment row and payload, while READY work and original source remain. The second transaction commits, checks digest-only completion via the real status route, repeats the same exact submission without another write, and tests refusal to acknowledge deliberately corrupted synthetic committed media. All tests are pending on this new commit. This is generic protected-intake transaction qualification, NOT operational explicit V2 media acceptance or a server approval registry. The production explicit XML-only guard stays unchanged; no route, issuer, trusted capture/revision provider or real committed V2 image receipt is added. Actual connected media transmission, separate authority qualification, restart and interrupted-media recovery remain open.
+
+
+### Generic completed-media reconciliation candidate (U06-1E follow-up)
+
+The dependency-remediation predecessor backend `1c55f1903c8d993b4593e58f5a6d27a14ef82c2a`
+and Android `c2ce68a86a7a9fa197c57ac1501bfa8ea8786365` passed all six
+exact-head workflows, including H2, PostgreSQL, frontend unit/build/E2E,
+both backend security gates, Android contract/security and all 14 connected
+profiles (run 52753544020). The predecessor qualifies the disposable generic
+protected media transaction, not explicit V2 media acceptance.
+
+An identical Java completion profile on both platforms now reconciles
+independently pre-dispatch pinned approval scope, inventory, target, parent
+envelope/signature, revision, receipt, form, client request and exact
+frozen package metadata with the generic authenticated attempt status.
+It independently recomputes deterministic image naming, inventory,
+reference and existing protected wire commitments, requires exact completed
+attempt/child/source/version/actor/instance identity, null amendment visit,
+exact XML length/digest and exactly one matching media name, MIME, length
+and hash. No answers, source media or raw bytes are returned. The candidate
+commitment is separately domain-framed and binds the resulting child ID;
+it is NOT a verified V2 receipt, signature, grant, acknowledgement,
+permission to delete a frozen package, or retry/send permission. Expected
+pins must be independently authenticated before dispatch. The generic
+status itself does not attest receipt consumption or capture provenance.
+
+Independent fixed candidate vector: SHA-256
+`7db7e551d693b00585477e97794b4e40868eb13e0ada28c37234d5296dbf1a39`.
+Local JDK 21 source-mode execution of the exact shared profile and its
+test assertions passed 15 checks (not hosted Java 17). The disposable
+backend test separates its pin from closed snapshot bytes, verifies the
+actual authenticated loopback status is not reconcilable while READY or
+after rollback, reconciles after commit, and checks equality on replay
+and synthetic corruption restoration. Android device tests use the real
+encrypted frozen package, reopen the package and compare against a
+strict synthetic status, test the fixed vector and reject mismatched or
+malformed evidence. Actual connected image send, current independent V2
+image approval/receipt authority and a durable explicitly receipt-bound
+completion protocol are still outstanding. No production route, grant,
+issuer, authority, recovery marker, authentication relaxation or schema
+change is added. Exact hosted qualification pending.
