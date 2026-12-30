@@ -8,6 +8,12 @@ import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.security.oauth2.jwt.JwtException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -133,5 +139,40 @@ class JwtServiceTest {
         // Assert
         assertTrue(expiration > 0);
         assertTrue(expiration > jwtService.getJwtExpiration()); // Refresh token should last longer
+    }
+
+    // The legacy token is formed independently of the new JOSE provider. It uses
+    // the existing Base64 key, three-part HS256 wire format and numeric dates.
+    private String legacyToken(String header, String payload) throws Exception {
+        Base64.Encoder url = Base64.getUrlEncoder().withoutPadding();
+        String input = url.encodeToString(header.getBytes(StandardCharsets.UTF_8))
+                + "." + url.encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(Base64.getDecoder().decode(
+                "dGVzdC1qd3Qtc2VjcmV0LWtleS10aGF0LWlzLWF0LWxlYXN0LTMyLWJ5dGVzLWxvbmc="), "HmacSHA256"));
+        return input + "." + url.encodeToString(mac.doFinal(input.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test
+    void acceptsLegacyHs256TokenButRejectsTamperingAndInvalidClaims() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        String hs256 = "{\"alg\":\"HS256\"}";
+        String payload = "{\"sub\":\"testuser\",\"iat\":" + now + ",\"exp\":" + (now + 3600) + "}";
+        String legacy = legacyToken(hs256, payload);
+        assertEquals("testuser", jwtService.extractUsername(legacy));
+        String[] segments = legacy.split("\\.");
+        String changed = legacy.substring(0, legacy.lastIndexOf('.') + 1)
+                + (segments[2].charAt(0) == 'A' ? "B" : "A") + segments[2].substring(1);
+        assertThrows(JwtException.class, () -> jwtService.extractUsername(changed));
+        assertThrows(JwtException.class, () -> jwtService.extractUsername(
+                legacyToken("{\"alg\":\"HS384\"}", payload)));
+        assertThrows(JwtException.class, () -> jwtService.extractUsername(
+                legacyToken(hs256, "{\"sub\":\"testuser\"}")));
+        assertThrows(JwtException.class, () -> jwtService.extractUsername(
+                legacyToken(hs256, "{\"sub\":\"testuser\",\"exp\":" + (now - 1) + "}")));
+        assertThrows(JwtException.class, () -> jwtService.extractUsername(
+                legacyToken(hs256, "{\"sub\":\"testuser\",\"nbf\":" + (now + 60)
+                    + ",\"exp\":" + (now + 3600) + "}")));
+        assertThrows(JwtException.class, () -> jwtService.extractUsername("malformed"));
     }
 }
