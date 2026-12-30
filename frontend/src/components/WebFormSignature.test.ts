@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import WebFormSignature from './WebFormSignature.vue'
+
+enableAutoUnmount(afterEach)
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -33,8 +35,10 @@ describe('WebFormSignature', () => {
       } as Blob)
     })
 
-    const wrapper = mount(WebFormSignature)
+    // Pointer capture requires a connected element in current browser DOMs.
+    const wrapper = mount(WebFormSignature, { attachTo: document.body })
     const canvas = wrapper.get('canvas')
+    expect(canvas.element.isConnected).toBe(true)
     await canvas.trigger('pointerdown', { clientX: 20, clientY: 20, pointerId: 1 })
     await canvas.trigger('pointermove', { clientX: 40, clientY: 30, pointerId: 1 })
     await canvas.trigger('pointerup', { clientX: 40, clientY: 30, pointerId: 1 })
@@ -49,7 +53,10 @@ describe('WebFormSignature', () => {
     expect(payload.contentType).toBe('image/png')
     expect(payload.fileName).toMatch(/^signature-\d+\.png$/)
     expect(payload.bytes).toEqual([137, 80, 78, 71])
-    expect(context.stroke).toHaveBeenCalled()
+    expect(context.beginPath).toHaveBeenCalledOnce()
+    expect(context.moveTo).toHaveBeenCalledWith(40, 40)
+    expect(context.lineTo).toHaveBeenCalledWith(80, 60)
+    expect(context.stroke).toHaveBeenCalledOnce()
   })
 
   it('requires ink before saving', async () => {
