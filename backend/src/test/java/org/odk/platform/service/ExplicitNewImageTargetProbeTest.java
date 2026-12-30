@@ -228,6 +228,27 @@ class ExplicitNewImageTargetProbeTest {
         org.mockito.Mockito.verify(xmlPart,org.mockito.Mockito.times(1)).getInputStream();
         org.mockito.Mockito.verify(imagePart,org.mockito.Mockito.times(1)).getInputStream();
         assertEquals(wireSha,ProtectedSubmissionCommitment.fromMultipart(wireBinding,multipart));
+        // The owned multipart remains exact even after the untrusted input changes.
+        var snapshot=ExplicitNewImageWireProbe.qualify(decodedEnv,decodedExpected,key,1790000002,
+                packageSha,wireSha,FORM,scalars,multipart,(bound,statement)->false);
+        assertNotNull(snapshot);
+        var owned=snapshot.parts();
+        var ownedImage=owned.getFirst(inventory.filename());
+        try(snapshot) {
+            multipart.set(inventory.filename(),new org.springframework.mock.web.MockMultipartFile(
+                    inventory.filename(),inventory.filename(),inventory.mime(),changed));
+            try {
+                assertEquals(wireSha,ProtectedSubmissionCommitment.fromMultipart(wireBinding,owned));
+                byte[] copy=ownedImage.getBytes();
+                copy[0]^=1;
+                assertArrayEquals(realImage,ownedImage.getBytes());
+                assertThrows(UnsupportedOperationException.class,()->owned.clear());
+                assertThrows(UnsupportedOperationException.class,()->owned.get(inventory.filename()).clear());
+            } finally { multipart.set(inventory.filename(),imagePart); }
+        }
+        assertThrows(IllegalStateException.class,snapshot::parts);
+        assertThrows(IllegalStateException.class,ownedImage::getInputStream);
+
         assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,
                 packageSha,"0".repeat(64),FORM,scalars,multipart,(bound,statement)->false));
         assertNull(ExplicitNewImageWireProbe.inspect(decodedEnv,decodedExpected,key,1790000002,

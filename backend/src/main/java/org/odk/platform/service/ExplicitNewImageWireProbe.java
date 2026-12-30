@@ -1,6 +1,8 @@
 package org.odk.platform.service;
 
 import org.springframework.util.MultiValueMap;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.CollectionUtils;
 import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.security.PublicKey;
@@ -23,6 +25,22 @@ final class ExplicitNewImageWireProbe {
     }
 
     static Evidence inspect(ExplicitNewImageApproval.Envelope envelope, ExplicitNewImageApproval.Expected expected,
+                            PublicKey key, long now, String expectedPackageSha, String expectedWireSha,
+                            String targetXForm, Map<String,String> expectedScalars,
+                            MultiValueMap<String, MultipartFile> files, ExplicitNewImageApproval.CurrentVeto veto) {
+        try(var snapshot=qualify(envelope,expected,key,now,expectedPackageSha,expectedWireSha,
+                targetXForm,expectedScalars,files,veto)) {
+            return snapshot==null ? null : snapshot.evidence();
+        }
+    }
+
+    /**
+     * Single-threaded scoped ownership of the exact qualified multipart bytes.
+     * Not admission authority. A future authenticated writer must independently
+     * consult the live parent/key/approval provider in its own transaction.
+     * The adapters never refer back to the untrusted request.
+     */
+    static QualifiedSnapshot qualify(ExplicitNewImageApproval.Envelope envelope, ExplicitNewImageApproval.Expected expected,
                             PublicKey key, long now, String expectedPackageSha, String expectedWireSha,
                             String targetXForm, Map<String,String> expectedScalars,
                             MultiValueMap<String, MultipartFile> files, ExplicitNewImageApproval.CurrentVeto veto) {
@@ -54,13 +72,67 @@ final class ExplicitNewImageWireProbe {
             var proof=ExplicitNewImageXmlPackageProbe.inspectFrozen(envelope,expected,key,now,frame,
                     expectedPackageSha,targetXForm,expectedScalars,veto);
             require(proof!=null && !proof.canSubmit());
-            return new Evidence(wire,proof);
+            var result=new QualifiedSnapshot(new Evidence(wire,proof),mediaName,inventory.mime(),xml,image);
+            xml=null; image=null;
+            return result;
         } catch(Exception rejected) {
             return null;
         } finally {
             if(xml!=null) Arrays.fill(xml,(byte)0);
             if(image!=null) Arrays.fill(image,(byte)0);
             if(frame!=null) Arrays.fill(frame,(byte)0);
+        }
+    }
+
+    static final class QualifiedSnapshot implements AutoCloseable {
+        private final Evidence evidence;
+        private final byte[] xml,image;
+        private final MultiValueMap<String,MultipartFile> parts;
+        private boolean closed;
+        private QualifiedSnapshot(Evidence evidence,String name,String mime,byte[] xml,byte[] image) {
+            this.evidence=evidence;
+            this.xml=xml;
+            this.image=image;
+            var map=new LinkedMultiValueMap<String,MultipartFile>();
+            map.put("xml_submission_file",java.util.List.of(new OwnedPart("xml_submission_file","submission.xml","text/xml",xml)));
+            map.put(name,java.util.List.of(new OwnedPart(name,name,mime,image)));
+            parts=CollectionUtils.unmodifiableMultiValueMap(map);
+        }
+        Evidence evidence() { checkOpen(); return evidence; }
+        MultiValueMap<String,MultipartFile> parts() { checkOpen(); return parts; }
+        private void checkOpen() { if(closed) throw new IllegalStateException("Qualified snapshot closed"); }
+        @Override public void close() {
+            if(!closed) {
+                closed=true;
+                Arrays.fill(xml,(byte)0);
+                Arrays.fill(image,(byte)0);
+            }
+        }
+        @Override public String toString() { return "QualifiedSnapshot[redacted]"; }
+
+        private final class OwnedPart implements MultipartFile {
+            private final String name,filename,mime;
+            private final byte[] bytes;
+            private OwnedPart(String name,String filename,String mime,byte[] bytes) {
+                this.name=name; this.filename=filename; this.mime=mime; this.bytes=bytes;
+            }
+            @Override public String getName() { checkOpen(); return name; }
+            @Override public String getOriginalFilename() { checkOpen(); return filename; }
+            @Override public String getContentType() { checkOpen(); return mime; }
+            @Override public long getSize() { checkOpen(); return bytes.length; }
+            @Override public boolean isEmpty() { return getSize()==0; }
+            @Override public byte[] getBytes() { checkOpen(); return bytes.clone(); }
+            @Override public java.io.InputStream getInputStream() {
+                checkOpen();
+                return new java.io.ByteArrayInputStream(bytes);
+            }
+            @Override public void transferTo(java.io.File file) throws IOException {
+                throw new IOException("Qualified snapshot cannot be exported to a file");
+            }
+            @Override public void transferTo(java.nio.file.Path file) throws IOException {
+                throw new IOException("Qualified snapshot cannot be exported to a file");
+            }
+            @Override public String toString() { return "QualifiedPart[redacted]"; }
         }
     }
 

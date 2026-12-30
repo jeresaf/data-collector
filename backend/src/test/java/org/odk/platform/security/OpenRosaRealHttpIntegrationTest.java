@@ -868,6 +868,142 @@ class OpenRosaRealHttpIntegrationTest {
         java.nio.file.Files.delete(legacy);
     }
 
+    /**
+     * Synthetic image-candidate qualification through the real generic
+     * protected U08 intake, not operational explicit V2 media authority.
+     * No test-only endpoint or production switch is introduced.
+     */
+    @Test
+    void u06QualifiedNewImageSnapshotExercisesProtectedTransactionAndReplay() throws Exception {
+        UUID target=UUID.randomUUID();
+        UUID owner=ensureFixtureOwner();
+        UUID form=jdbcTemplate.queryForObject(
+                "SELECT id FROM xforms WHERE project_id=? AND xmlns=?",UUID.class,TEST_PROJECT_ID,TEST_FORM_XMLNS);
+        var targetXml=org.odk.platform.service.ExplicitNewImageTransactionFixture.TARGET;
+        jdbcTemplate.update("""
+                INSERT INTO form_versions
+                (id, form_id, version, xml_content, xmlns,
+                 status, is_published, is_latest, settings, metadata,
+                 published_at, published_by, created_by, created_by_id,
+                 published_by_id, created_at, updated_at)
+                VALUES (?, ?, '3', ?, ?,
+                 'PUBLISHED', true, false, '{}', '{}',
+                 CURRENT_TIMESTAMP, ?, ?, ?, ?,
+                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """,target,form,targetXml,TEST_FORM_XMLNS,owner,owner,owner,owner);
+        String sourceInstance="uuid:"+UUID.randomUUID();
+        String sourceXml=m3Xml("1",sourceInstance,null,
+                org.odk.platform.service.ExplicitNewImageTransactionFixture.VALUE);
+        assertEquals(201,sendM3("POST",projectBase+"/submission",multipartM3(sourceXml),null).statusCode());
+        UUID source=jdbcTemplate.queryForObject("SELECT id FROM submissions WHERE instance_id=?",UUID.class,sourceInstance);
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        var created=sendM3("POST",projectBase+"/record-work-items",
+                m3CreateWork(source,target,"AMENDMENT",null,"u06-media-"+UUID.randomUUID()),null);
+        assertEquals(201,created.statusCode(),created.body());
+        UUID work=UUID.fromString(mapper.readTree(created.body()).get("id").asText());
+        String instance="uuid:"+UUID.randomUUID();
+        String reserveUrl=projectBase+"/record-work-items/"+work+"/protected-attempt";
+        var reserved=sendM3("POST",reserveUrl,mapper.writeValueAsString(java.util.Map.of(
+                "clientRequestId",UUID.randomUUID(),"instanceId",instance)),null);
+        assertEquals(200,reserved.statusCode(),reserved.body());
+        var view=mapper.readTree(reserved.body());
+        UUID actor=UUID.fromString(view.get("actorId").asText());
+        UUID attempt=UUID.fromString(view.get("attemptId").asText());
+        var fixture=new org.odk.platform.service.ExplicitNewImageTransactionFixture(TEST_PROJECT_ID,
+                actor,work,source,target,attempt,sourceInstance,instance);
+        String statusUrl=reserveUrl+"/"+attempt;
+        assertEquals(200,sendM3("POST",statusUrl+"/commitment",mapper.writeValueAsString(
+                java.util.Map.of("wireSha256",fixture.wireSha256())),null).statusCode());
+        assertNull(fixture.open(true)); // independent late veto cannot yield writable bytes
+        assertEquals("BOUND_EXACT_CONTENT_ADMISSIBLE",
+                mapper.readTree(sendM3("GET",statusUrl,null,null).body()).get("state").asText());
+
+        var request=new org.springframework.mock.web.MockHttpServletRequest("POST","/submission");
+        request.addHeader("X-DataCollector-Work-Item-Id",work.toString());
+        request.addHeader("X-DataCollector-Attempt-Id",attempt.toString());
+        var tx=new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        record Stored(UUID child,java.nio.file.Path file){}
+        java.util.function.Function<Boolean,Stored> persist=rollback->tx.execute(transaction->{
+            try(var snapshot=fixture.open(false)) {
+                assertNotNull(snapshot);
+                var parts=snapshot.parts();
+                var receipt=explicitAcceptance.receive(TEST_PROJECT_ID,parts.getFirst("xml_submission_file"),parts,request);
+                UUID child=receipt.submission().getId();
+                assertTrue(receipt.replacement());
+                assertEquals(instance,receipt.instanceId());
+                var path=java.nio.file.Path.of(jdbcTemplate.queryForObject(
+                        "SELECT storage_path FROM submission_attachments WHERE submission_id=? AND file_name=?",
+                        String.class,child,fixture.filename()));
+                assertArrayEquals(fixture.image(),java.nio.file.Files.readAllBytes(path));
+                assertEquals(fixture.imageSha256(),jdbcTemplate.queryForObject(
+                        "SELECT content_hash FROM submission_attachments WHERE submission_id=?",String.class,child));
+                assertEquals(1,jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM submission_attachments a JOIN submission_answers s ON s.id=a.answer_id
+                        WHERE a.submission_id=? AND s.submission_id=? AND s.value_text=?
+                        """,Integer.class,child,child,fixture.filename()));
+                assertEquals(fixture.xml(),jdbcTemplate.queryForObject(
+                        "SELECT xml_content FROM submissions WHERE id=?",String.class,child));
+                assertEquals(child,jdbcTemplate.queryForObject(
+                        "SELECT accepted_submission_id FROM protected_submission_attempts WHERE attempt_id=?",UUID.class,attempt));
+                if(rollback)transaction.setRollbackOnly();
+                return new Stored(child,path);
+            } catch(java.io.IOException failure){throw new java.io.UncheckedIOException(failure);}
+        });
+        var abandoned=withMobileAuthentication(authorization,()->persist.apply(true));
+        assertFalse(java.nio.file.Files.exists(abandoned.file()));
+        assertEquals(0,jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM submission_attachments WHERE submission_id=?",Integer.class,abandoned.child()));
+        assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,instance));
+        assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,source));
+        assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+        assertEquals("READY",jdbcTemplate.queryForObject("SELECT state FROM record_work_items WHERE id=?",String.class,work));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT accepted_submission_id FROM protected_submission_attempts WHERE attempt_id=?",UUID.class,attempt));
+        assertEquals(sourceXml,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",String.class,source));
+
+        var committed=withMobileAuthentication(authorization,()->persist.apply(false));
+        var recovered=sendM3("GET",statusUrl,null,null);
+        assertEquals(200,recovered.statusCode());
+        var status=mapper.readTree(recovered.body());
+        assertEquals("COMPLETED_VERIFIED",status.get("state").asText());
+        assertEquals(committed.child().toString(),status.get("completion").get("submissionId").asText());
+        assertEquals(fixture.wireSha256(),status.get("attempt").get("wireSha256").asText());
+        assertEquals(1,status.get("completion").get("attachments").size());
+        assertEquals(fixture.imageSha256(),status.get("completion").get("attachments").get(0).get("sha256").asText());
+        // Lost-ack replay against fresh transaction and exact restored bytes.
+        UUID replay=withMobileAuthentication(authorization,()->{
+            try(var snapshot=fixture.open(false)){
+                assertNotNull(snapshot);
+                var parts=snapshot.parts();
+                return explicitAcceptance.receive(TEST_PROJECT_ID,parts.getFirst("xml_submission_file"),parts,request)
+                        .submission().getId();
+            }
+        });
+        assertEquals(committed.child(),replay);
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,instance));
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,source));
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+        assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_attachments WHERE submission_id=?",Integer.class,committed.child()));
+        assertEquals(sourceXml,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",String.class,source));
+
+        // Disposable file only: detect corruption, do not acknowledge or silently repair.
+        byte[] corrupt=fixture.image(); corrupt[corrupt.length-1]^=1;
+        java.nio.file.Files.write(committed.file(),corrupt);
+        try {
+            assertEquals(409,sendM3("GET",statusUrl,null,null).statusCode());
+            assertThrows(org.odk.platform.service.OpenRosaSubmissionService.IntakeException.class,()->{
+                withMobileAuthentication(authorization,()->{
+                    try(var snapshot=fixture.open(false)){
+                        var parts=snapshot.parts();
+                        return explicitAcceptance.receive(TEST_PROJECT_ID,parts.getFirst("xml_submission_file"),parts,request);
+                    }
+                });
+            });
+            assertArrayEquals(corrupt,java.nio.file.Files.readAllBytes(committed.file()));
+        } finally {java.nio.file.Files.write(committed.file(),fixture.image());}
+        assertEquals(200,sendM3("GET",statusUrl,null,null).statusCode());
+    }
+
     @Test
     void u08ProtectedAmendmentSerializesSourceAndReplaysWithoutAnotherArchive() throws Exception {
         UUID target = m3VersionTwo();
