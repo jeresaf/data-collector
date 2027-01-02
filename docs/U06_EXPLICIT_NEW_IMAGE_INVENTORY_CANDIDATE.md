@@ -288,3 +288,47 @@ image approval/receipt authority and a durable explicitly receipt-bound
 completion protocol are still outstanding. No production route, grant,
 issuer, authority, recovery marker, authentication relaxation or schema
 change is added. Exact hosted qualification pending.
+
+### Real binary HTTP ingress and lost-acknowledgement transaction rehearsal
+
+Predecessors qualified: backend `01a3e5281cd57fbf2de92ae66201f5a66ddda325`
+passed all three hosted workflows. Android `514302a58ae1c72c69fa2ae092e60629a56b8123`
+passed client contract, dependency security, both connected preparation jobs
+and all 14 PostgreSQL HTTPS emulator profiles (run 53264913180).
+Job 164954879543 emitted both independent image pin instrumentation PASS
+markers and `U06_EXPLICIT_NEW_IMAGE_COMPLETION_PIN_PROCESS_RESTART_PASS`.
+This is actual app force-stop recovery of a synthetic generic completion
+candidate; no connected image upload was claimed there.
+
+The disposable H2/PostgreSQL new-image transaction test retains the existing
+real outer-transaction rollback check. It now sends the binary multipart
+body over a real loopback HTTP connection to a test-classpath-only synthetic
+image acceptance adapter. The private registry holds server-generated
+synthetic approval, exact receipt/work/attempt and pinned package/wire
+identity. The adapter feeds actual parsed multipart bytes to the signed
+new-image wire probe, persists only its immutable qualified snapshot via
+the real authenticated generic protected intake and never exports a grant.
+Wrong image bytes, changed XML, MIME, duplicate media, work/attempt/receipt,
+current synthetic veto and a different authenticated account deny; generic
+wrong-wire ingress also denies. The test proves no child, archive or link
+before dispatch and continued admissible attempt status.
+
+The accepting transaction commits before the test-only response barrier.
+The real HTTP client cancels the unacknowledged request while the success
+response is withheld, then uses authenticated generic GET to reconcile the
+pre-dispatch candidate. The test independently checks exact committed XML,
+managed media bytes, hash, answer linkage, source preservation, one archive,
+link and accepted attempt. Exact replay via the real generic OpenRosa
+HTTP endpoint must not add rows; altered or corrupted media must deny
+without repair. The original test-only closed snapshot and rollback
+oracle remain. No HTTP request body, image, credentials or answers are
+exported as qualification evidence.
+
+Scope remains synthetic. The test-only route is registered by the existing
+test configuration, with fixture-supplied approval and deterministic
+test clock; production routes/services, parent V2 receipt consumption
+and authority are unchanged. Real Android-to-server media transfer and
+actual independent current V2 receipt/revision/capture authorization
+remain open. Exact-head backend H2/PostgreSQL/security qualification is
+pending; Android remains on the last fully passing backend pin until it is
+safe to advance.

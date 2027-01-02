@@ -108,6 +108,87 @@ class OpenRosaRealHttpIntegrationTest {
         @Autowired private org.odk.platform.service.OpenRosaSubmissionService acceptance;
         @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
 
+        // Independent image scope is registered exclusively by the disposable
+        // test, not supplied by the HTTP caller. No production bean or route.
+        record ImageFixture(UUID project, UUID work, UUID attempt,
+                org.odk.platform.service.ExplicitNewImageTransactionFixture approval,
+                java.util.concurrent.CountDownLatch committed,
+                java.util.concurrent.CountDownLatch releaseResponse) {}
+        private final java.util.concurrent.ConcurrentMap<UUID,ImageFixture> images =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<UUID> vetoedImages = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<UUID> delayedImageResponses = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        void registerImage(ImageFixture fixture) {
+            if (!TEST_PROJECT_ID.equals(fixture.project()) ||
+                    images.putIfAbsent(fixture.work(),fixture)!=null)
+                throw new IllegalStateException("Invalid or duplicate synthetic image fixture");
+        }
+        void setImageVeto(UUID work,boolean veto) {
+            if (!images.containsKey(work)) throw new IllegalStateException("Missing synthetic image fixture");
+            if (veto) vetoedImages.add(work); else vetoedImages.remove(work);
+        }
+        void removeImage(UUID work) {
+            var fixture=images.remove(work);
+            if(fixture!=null) fixture.releaseResponse().countDown();
+            vetoedImages.remove(work);
+            delayedImageResponses.remove(work);
+        }
+
+        // Actual binary multipart decoding and independent synthetic signed
+        // scope verification before the genuine authenticated generic U08
+        // intake. This is NOT a production explicit V2 media endpoint.
+        @org.springframework.web.bind.annotation.PostMapping(
+                value="/v1/projects/{project}/u06-synthetic-image-acceptance/{work}",
+                consumes="multipart/form-data")
+        public org.springframework.http.ResponseEntity<java.util.Map<String,Object>> submitImage(
+                @org.springframework.web.bind.annotation.PathVariable("project") UUID project,
+                @org.springframework.web.bind.annotation.PathVariable("work") UUID work,
+                @org.springframework.web.bind.annotation.RequestHeader("X-DataCollector-Work-Item-Id") UUID headerWork,
+                @org.springframework.web.bind.annotation.RequestHeader("X-DataCollector-Attempt-Id") UUID attempt,
+                @org.springframework.web.bind.annotation.RequestHeader("X-U06-Synthetic-Receipt-Id") UUID receipt,
+                @org.springframework.web.bind.annotation.RequestHeader(value="X-U06-Synthetic-Delay-Image-Response",required=false)
+                        String delay,
+                org.springframework.web.multipart.MultipartHttpServletRequest request) {
+            var denied=java.util.Map.<String,Object>of("state","BLOCKED_SYNTHETIC_IMAGE_ACCEPTANCE",
+                    "canSubmit",false,"canReadHistoricalAnswers",false);
+            var fixture=images.get(work);
+            if (fixture==null || !fixture.project().equals(project) || !work.equals(headerWork) ||
+                    !fixture.attempt().equals(attempt) || !fixture.approval().receiptId().equals(receipt) ||
+                    !request.getParameterMap().isEmpty() || (delay!=null && !"once".equals(delay)))
+                return org.springframework.http.ResponseEntity.status(409)
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            // Requalify the real HTTP payload. Never pass the original mutable
+            // request parts to persistence. A veto or bad body yields no write.
+            try(var owned=fixture.approval().qualifyIncoming(request.getMultiFileMap(),vetoedImages.contains(work))) {
+                if(owned==null || vetoedImages.contains(work))
+                    return org.springframework.http.ResponseEntity.status(409)
+                            .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+                var parts=owned.parts();
+                acceptance.receive(project,parts.getFirst("xml_submission_file"),parts,request);
+            } catch(org.odk.platform.service.OpenRosaSubmissionService.IntakeException rejected) {
+                return org.springframework.http.ResponseEntity.status(rejected.getStatus())
+                        .cacheControl(org.springframework.http.CacheControl.noStore()).body(denied);
+            }
+            // The proxied intake transaction has committed before we signal
+            // the disposable test. Hold the acknowledgement until the HTTP
+            // client cancels it, rather than depending on a short timeout.
+            if ("once".equals(delay) && delayedImageResponses.add(work)) {
+                fixture.committed().countDown();
+                try {
+                    if (!fixture.releaseResponse().await(30,java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("Synthetic image acknowledgement barrier expired");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Synthetic image acknowledgement interrupted");
+                }
+            }
+            return org.springframework.http.ResponseEntity.ok()
+                    .cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(java.util.Map.<String,Object>of("state","SYNTHETIC_GENERIC_MEDIA_ACCEPTED_NO_V2_AUTHORITY",
+                            "canSubmit",false,"canReadHistoricalAnswers",false));
+        }
+
         // Disposable synthetic fixture only. No production controller or commit
         // switch exists. Resolve all authorization material from the registered
         // fixture, not from the multipart body or caller-supplied envelope.
@@ -718,6 +799,23 @@ class OpenRosaRealHttpIntegrationTest {
                 + "\r\n--m3Boundary--\r\n";
     }
 
+    /** Binary-safe exact multipart; the image is never converted through a String. */
+    private static byte[] syntheticImageMultipart(String boundary,String xml,String filename,
+            String mime,byte[] image,boolean duplicate) {
+        var body=new java.io.ByteArrayOutputStream();
+        java.util.function.Consumer<String> text=value->body.writeBytes(value.getBytes(StandardCharsets.UTF_8));
+        text.accept("--"+boundary+"\r\nContent-Disposition: form-data; name=\"xml_submission_file\"; filename=\"submission.xml\"\r\n"
+                +"Content-Type: text/xml\r\n\r\n");
+        body.writeBytes(xml.getBytes(StandardCharsets.UTF_8));
+        for(int i=0;i<(duplicate?2:1);i++) {
+            text.accept("\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\""+filename+"\"; filename=\""
+                    +filename+"\"\r\nContent-Type: "+mime+"\r\n\r\n");
+            body.writeBytes(image);
+        }
+        text.accept("\r\n--"+boundary+"--\r\n");
+        return body.toByteArray();
+    }
+
     private HttpResponse<String> sendM3(String method, String url, String body, String workId) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(localUri(url))
             .timeout(Duration.ofSeconds(20))
@@ -977,7 +1075,97 @@ class OpenRosaRealHttpIntegrationTest {
         assertEquals(sourceXml,jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",String.class,source));
 
         assertNull(pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
-        var committed=withMobileAuthentication(authorization,()->persist.apply(false));
+        // Real binary HTTP ingress, independently qualified with the synthetic
+        // signed image scope. The rollback above still exercises the same
+        // actual attachment transaction; no production V2 authority is added.
+        String boundary="u06ImageBoundary"+UUID.randomUUID().toString().replace("-","");
+        byte[] exact=syntheticImageMultipart(boundary,fixture.xml(),fixture.filename(),"image/png",fixture.image(),false);
+        byte[] altered=fixture.image(); altered[altered.length-1]^=1;
+        byte[] wrongBytes=syntheticImageMultipart(boundary,fixture.xml(),fixture.filename(),"image/png",altered,false);
+        byte[] wrongXml=syntheticImageMultipart(boundary,fixture.xml().replace(
+                org.odk.platform.service.ExplicitNewImageTransactionFixture.VALUE,"Changed scalar"),
+                fixture.filename(),"image/png",fixture.image(),false);
+        byte[] wrongMime=syntheticImageMultipart(boundary,fixture.xml(),fixture.filename(),"image/jpeg",fixture.image(),false);
+        byte[] duplicate=syntheticImageMultipart(boundary,fixture.xml(),fixture.filename(),"image/png",fixture.image(),true);
+        String syntheticUrl=projectBase+"/u06-synthetic-image-acceptance/"+work;
+        java.util.function.BiFunction<byte[],UUID,HttpRequest.Builder> syntheticUpload=(body,receipt)->HttpRequest.newBuilder(
+                localUri(syntheticUrl)).timeout(Duration.ofSeconds(40))
+                .header("Authorization",authorization)
+                .header("X-DataCollector-Work-Item-Id",work.toString())
+                .header("X-DataCollector-Attempt-Id",attempt.toString())
+                .header("X-U06-Synthetic-Receipt-Id",receipt.toString())
+                .header("Content-Type","multipart/form-data; boundary="+boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        java.util.function.Function<byte[],HttpRequest> genericUpload=body->HttpRequest.newBuilder(
+                localUri(projectBase+"/submission")).timeout(Duration.ofSeconds(20))
+                .header("Authorization",authorization)
+                .header("X-DataCollector-Work-Item-Id",work.toString())
+                .header("X-DataCollector-Attempt-Id",attempt.toString())
+                .header("Content-Type","multipart/form-data; boundary="+boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        var bodyHandler=HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8);
+        var barrier=new SyntheticCompletionController.ImageFixture(TEST_PROJECT_ID,work,attempt,fixture,
+                new java.util.concurrent.CountDownLatch(1),new java.util.concurrent.CountDownLatch(1));
+        syntheticCompletionHttp.registerImage(barrier);
+        try {
+            for(byte[] rejected:java.util.List.of(wrongBytes,wrongXml,wrongMime,duplicate)) {
+                assertEquals(409,client.send(syntheticUpload.apply(rejected,fixture.receiptId()).build(),bodyHandler).statusCode());
+            }
+            assertEquals(409,client.send(syntheticUpload.apply(exact,UUID.randomUUID()).build(),bodyHandler).statusCode());
+            assertEquals(409,client.send(syntheticUpload.apply(exact,fixture.receiptId())
+                    .setHeader("X-DataCollector-Attempt-Id",UUID.randomUUID().toString()).build(),bodyHandler).statusCode());
+            assertEquals(409,client.send(syntheticUpload.apply(exact,fixture.receiptId())
+                    .setHeader("X-DataCollector-Work-Item-Id",UUID.randomUUID().toString()).build(),bodyHandler).statusCode());
+            // The signed body alone is not sufficient: current synthetic veto
+            // denies even the exact body, and real protected account scope
+            // is enforced by the generic intake, not the synthetic fixture.
+            syntheticCompletionHttp.setImageVeto(work,true);
+            assertEquals(409,client.send(syntheticUpload.apply(exact,fixture.receiptId()).build(),bodyHandler).statusCode());
+            syntheticCompletionHttp.setImageVeto(work,false);
+            String otherUsername="u06-media-other-"+UUID.randomUUID();
+            String otherPassword="synthetic-other-image-pass";
+            UUID otherActor=ensureAppUser(otherUsername,otherPassword);
+            ensureAppUserAssignment(otherActor,owner,form);
+            String otherAuth="Basic "+Base64.getEncoder().encodeToString(
+                    (otherUsername+":"+otherPassword).getBytes(StandardCharsets.UTF_8));
+            assertEquals(404,client.send(syntheticUpload.apply(exact,fixture.receiptId())
+                    .setHeader("Authorization",otherAuth).build(),bodyHandler).statusCode());
+            assertEquals(409,client.send(genericUpload.apply(wrongBytes),bodyHandler).statusCode());
+            assertEquals("BOUND_EXACT_CONTENT_ADMISSIBLE",
+                    mapper.readTree(sendM3("GET",statusUrl,null,null).body()).get("state").asText());
+            assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,instance));
+            assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,source));
+            assertEquals(0,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM record_links WHERE work_item_id=?",Integer.class,work));
+            assertNull(pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
+
+            // Actual connection: send once, wait until the genuine intake
+            // transaction has committed, then cancel before acknowledgement.
+            // No artificial success, short timing guess, or retransmission.
+            var lost=client.sendAsync(syntheticUpload.apply(exact,fixture.receiptId())
+                    .header("X-U06-Synthetic-Delay-Image-Response","once").build(),bodyHandler);
+            try {
+                assertTrue(barrier.committed().await(25,java.util.concurrent.TimeUnit.SECONDS),
+                        "Synthetic binary HTTP ingress did not commit");
+                assertFalse(lost.isDone(),"Acknowledgement must remain withheld");
+                assertTrue(lost.cancel(true),"Client must cancel the unacknowledged request");
+                assertTrue(lost.isCancelled());
+            } finally {barrier.releaseResponse().countDown();}
+        } finally {syntheticCompletionHttp.removeImage(work);}
+
+        // Recover using only the authenticated generic completed status. Verify
+        // the exact stored XML and image, not a success body from the POST.
+        UUID accepted=jdbcTemplate.queryForObject("SELECT id FROM submissions WHERE instance_id=?",UUID.class,instance);
+        var committed=new Stored(accepted,java.nio.file.Path.of(jdbcTemplate.queryForObject(
+                "SELECT storage_path FROM submission_attachments WHERE submission_id=? AND file_name=?",
+                String.class,accepted,fixture.filename())));
+        assertEquals(fixture.xml(),jdbcTemplate.queryForObject("SELECT xml_content FROM submissions WHERE id=?",String.class,accepted));
+        assertArrayEquals(fixture.image(),java.nio.file.Files.readAllBytes(committed.file()));
+        assertEquals(fixture.imageSha256(),jdbcTemplate.queryForObject(
+                "SELECT content_hash FROM submission_attachments WHERE submission_id=?",String.class,accepted));
+        assertEquals(1,jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM submission_attachments a JOIN submission_answers s ON s.id=a.answer_id
+                WHERE a.submission_id=? AND s.submission_id=? AND s.value_text=?
+                """,Integer.class,accepted,accepted,fixture.filename()));
         var recovered=sendM3("GET",statusUrl,null,null);
         assertEquals(200,recovered.statusCode());
         var status=mapper.readTree(recovered.body());
@@ -989,16 +1177,12 @@ class OpenRosaRealHttpIntegrationTest {
         String candidate=pin.reconcile(statusOf.apply(recovered.body()));
         assertNotNull(candidate);
         assertTrue(candidate.matches("[0-9a-f]{64}"));
-        // Lost-ack replay against fresh transaction and exact restored bytes.
-        UUID replay=withMobileAuthentication(authorization,()->{
-            try(var snapshot=fixture.open(false)){
-                assertNotNull(snapshot);
-                var parts=snapshot.parts();
-                return explicitAcceptance.receive(TEST_PROJECT_ID,parts.getFirst("xml_submission_file"),parts,request)
-                        .submission().getId();
-            }
-        });
-        assertEquals(committed.child(),replay);
+        // Deliberate exact replay via the real generic OpenRosa HTTP route
+        // after recovery, plus changed-byte rejection. Neither may add rows.
+        assertEquals(201,client.send(genericUpload.apply(exact),bodyHandler).statusCode());
+        assertEquals(409,client.send(genericUpload.apply(wrongBytes),bodyHandler).statusCode());
+        assertEquals(committed.child(),jdbcTemplate.queryForObject(
+                "SELECT accepted_submission_id FROM protected_submission_attempts WHERE attempt_id=?",UUID.class,attempt));
         assertEquals(candidate,pin.reconcile(statusOf.apply(sendM3("GET",statusUrl,null,null).body())));
         assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submissions WHERE instance_id=?",Integer.class,instance));
         assertEquals(1,jdbcTemplate.queryForObject("SELECT COUNT(*) FROM submission_versions WHERE submission_id=?",Integer.class,source));
@@ -1011,14 +1195,7 @@ class OpenRosaRealHttpIntegrationTest {
         java.nio.file.Files.write(committed.file(),corrupt);
         try {
             assertEquals(409,sendM3("GET",statusUrl,null,null).statusCode());
-            assertThrows(org.odk.platform.service.OpenRosaSubmissionService.IntakeException.class,()->{
-                withMobileAuthentication(authorization,()->{
-                    try(var snapshot=fixture.open(false)){
-                        var parts=snapshot.parts();
-                        return explicitAcceptance.receive(TEST_PROJECT_ID,parts.getFirst("xml_submission_file"),parts,request);
-                    }
-                });
-            });
+            assertEquals(409,client.send(genericUpload.apply(exact),bodyHandler).statusCode());
             assertArrayEquals(corrupt,java.nio.file.Files.readAllBytes(committed.file()));
         } finally {java.nio.file.Files.write(committed.file(),fixture.image());}
         var repaired=sendM3("GET",statusUrl,null,null);

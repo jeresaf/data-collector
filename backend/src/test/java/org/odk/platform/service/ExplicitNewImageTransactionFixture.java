@@ -73,6 +73,7 @@ public final class ExplicitNewImageTransactionFixture {
                 work,source,target,attempt,instance,RecordWorkService.WorkType.AMENDMENT),bytes,filename,MIME,png);
     }
     public String wireSha256(){return wire;}
+    public UUID receiptId(){return expected.binding().receipt();}
     public String filename(){return filename;}
     public String xml(){return xml;}
     public String imageSha256(){return ExplicitNewImageApproval.sha256(png);}
@@ -82,6 +83,15 @@ public final class ExplicitNewImageTransactionFixture {
         parts.add("xml_submission_file",new MockMultipartFile("xml_submission_file","submission.xml","text/xml",
                 xml.getBytes(StandardCharsets.UTF_8)));
         parts.add(filename,new MockMultipartFile(filename,filename,MIME,png.clone()));
+        return qualifyIncoming(parts,veto);
+    }
+
+    /**
+     * Qualify the actual parsed HTTP body against server-owned pins. The
+     * caller must persist only the returned immutable snapshot. This is a
+     * test-classpath synthetic approval, never an operational V2 receipt.
+     */
+    public Owned qualifyIncoming(MultiValueMap<String,MultipartFile> parts,boolean veto) {
         var checks=new java.util.concurrent.atomic.AtomicInteger();
         var snapshot=ExplicitNewImageWireProbe.qualify(envelope,expected,key,NOW,packageSha,wire,TARGET,
                 Map.of("/data/name",VALUE),parts,(b,s)->veto && checks.incrementAndGet()==11);
