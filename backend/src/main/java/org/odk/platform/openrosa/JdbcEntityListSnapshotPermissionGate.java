@@ -28,9 +28,8 @@ public final class JdbcEntityListSnapshotPermissionGate
                 || !EntityListManifestPreflight.validTypedFilename(key.filename())) {
             return false;
         }
-        if (!activeUserLocked(connection, actor)) {
-            return false;
-        }
+        // Project parent is the first lock in the shared application order.
+        // User, form, membership and role rows are locked only after it.
         boolean ownsOrCreated;
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT owner_id, created_by_id FROM projects "
@@ -43,6 +42,9 @@ public final class JdbcEntityListSnapshotPermissionGate
                 ownsOrCreated = actor.equals(rows.getObject("owner_id", UUID.class))
                         || actor.equals(rows.getObject("created_by_id", UUID.class));
             }
+        }
+        if (!activeUserLocked(connection, actor)) {
+            return false;
         }
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT id FROM xforms WHERE id=? AND project_id=? "

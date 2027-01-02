@@ -37,6 +37,46 @@ public class TypedMappingReviewerEligibilityService {
         }
     }
 
+    /**
+     * Current persisted eligibility of both recorded reviewers. No caller
+     * impersonation, administrative authorization or grant is created.
+     */
+    boolean recordedReviewersEligible(SignedMappingGrantVerifier.Grant identity) {
+        if (identity.originalReviewerId().equals(identity.finalSignerId())) return false;
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM typed_mapping_review_recommendations rec
+                JOIN record_work_items w ON w.id=rec.work_item_id AND w.project_id=rec.project_id
+                JOIN projects p ON p.id=w.project_id
+                JOIN app_users actor ON actor.id=w.assigned_app_user_id
+                JOIN users reviewer ON reviewer.id=rec.reviewer_user_id
+                JOIN users signer ON signer.id=?
+                WHERE rec.id=? AND rec.project_id=? AND rec.work_item_id=?
+                  AND reviewer.id=? AND rec.evidence_sha256=?
+                  AND w.state='READY' AND w.work_type='AMENDMENT' AND p.is_active=TRUE
+                  AND reviewer.is_active=TRUE AND reviewer.is_verified=TRUE
+                  AND signer.is_active=TRUE AND signer.is_verified=TRUE
+                  AND LOWER(reviewer.username)<>LOWER(signer.username)
+                  AND LOWER(reviewer.email)<>LOWER(signer.email)
+                  AND NOT EXISTS (SELECT 1 FROM app_users a
+                      WHERE LOWER(a.username)=LOWER(reviewer.username)
+                         OR LOWER(a.email)=LOWER(reviewer.email)
+                         OR LOWER(a.username)=LOWER(signer.username)
+                         OR LOWER(a.email)=LOWER(signer.email))
+                  AND EXISTS (SELECT 1 FROM project_members pm JOIN roles r ON r.id=pm.role_id
+                      WHERE pm.project_id=p.id AND pm.user_id=reviewer.id
+                        AND pm.is_active=TRUE AND r.is_active=TRUE
+                        AND r.name IN ('PROJECT_MANAGER','PROJECT_ADMIN')
+                        AND (r.project_id IS NULL OR r.project_id=p.id))
+                  AND EXISTS (SELECT 1 FROM project_members pm JOIN roles r ON r.id=pm.role_id
+                      WHERE pm.project_id=p.id AND pm.user_id=signer.id
+                        AND pm.is_active=TRUE AND r.is_active=TRUE AND r.name='PROJECT_ADMIN'
+                        AND (r.project_id IS NULL OR r.project_id=p.id))
+                """, Integer.class, identity.finalSignerId(), identity.recommendationId(),
+                identity.projectId(), identity.workId(), identity.originalReviewerId(),
+                identity.recommendationEvidenceSha256());
+        return count != null && count == 1;
+    }
+
     @Transactional(readOnly = true)
     public ReviewerEligibility inspect(UUID projectId, UUID workId, String authHeader) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();

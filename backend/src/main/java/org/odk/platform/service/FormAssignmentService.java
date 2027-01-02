@@ -28,6 +28,7 @@ public class FormAssignmentService {
     private final AppUserRepository appUserRepository;
     private final ProjectRepository projectRepository;
     private final XFormRepository xFormRepository;
+    private final ExplicitMappingMutationLockService mutationLocks;
 
     /**
      * Assign forms to an app user (mobile user) within a project.
@@ -40,6 +41,8 @@ public class FormAssignmentService {
             List<UUID> formIds,
             User assignedBy) {
 
+        mutationLocks.lockProject(projectId);
+        mutationLocks.lockMobileActor(appUserId);
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new IllegalArgumentException("Project not found: " + projectId));
 
@@ -138,6 +141,8 @@ public class FormAssignmentService {
      */
     @Transactional
     public void removeFormAssignment(UUID projectId, UUID appUserId, UUID formId) {
+        mutationLocks.lockProject(projectId);
+        mutationLocks.lockMobileActor(appUserId);
         List<AppUserProject> assignments = appUserProjectRepository.findByAppUserIdAndProjectId(appUserId, projectId);
         for (AppUserProject assignment : assignments) {
             if (assignment.getForm() != null && assignment.getForm().getId().equals(formId)) {
@@ -152,6 +157,8 @@ public class FormAssignmentService {
      */
     @Transactional
     public void removeAllFormAssignments(UUID projectId, UUID appUserId) {
+        mutationLocks.lockProject(projectId);
+        mutationLocks.lockMobileActor(appUserId);
         List<AppUserProject> assignments = appUserProjectRepository.findByAppUserIdAndProjectId(appUserId, projectId);
         appUserProjectRepository.deleteAll(assignments);
     }

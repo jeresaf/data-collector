@@ -21,7 +21,7 @@
         <javarosa.version>4.3.2</javarosa.version>
         <commons-io.version>2.18.0</commons-io.version>
         <mapstruct.version>1.5.5.Final</mapstruct.version>
-        <jjwt.version>0.12.5</jjwt.version>
+        <tomcat.version>11.0.29</tomcat.version>
         <lombok.version>1.18.32</lombok.version>
         <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
@@ -36,6 +36,22 @@
     <dependencyManagement>
         <dependencies>
             <!-- Security scan driven overrides; keep component families aligned. -->
+            <!-- GHSA-hjgg-fgrg-v37h: align embedded Tomcat modules on the fixed release. -->
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-core</artifactId>
+                <version>${tomcat.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-el</artifactId>
+                <version>${tomcat.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.tomcat.embed</groupId>
+                <artifactId>tomcat-embed-websocket</artifactId>
+                <version>${tomcat.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
                 <artifactId>jackson-bom</artifactId>
@@ -161,22 +177,11 @@
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-crypto</artifactId>
         </dependency>
+        <!-- GHSA-j78m-9g88-c867: replace the affected JWT implementation with
+             the Spring Security managed JOSE provider. -->
         <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-api</artifactId>
-            <version>${jjwt.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-impl</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
-        </dependency>
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-jackson</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-jose</artifactId>
         </dependency>
 
         <!-- JavaRosa for XForm validation (ODK fork) -->

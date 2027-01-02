@@ -19,6 +19,7 @@ import static org.mockito.Mockito.*;
 class FormPublishHistoryServiceTest {
     @Mock FormPublishHistoryRepository historyRepository;
     @Mock FormVersionRepository versionRepository;
+    @Mock ExplicitMappingMutationLockService mutationLocks;
     @InjectMocks FormPublishHistoryService service;
 
     @Test
@@ -34,6 +35,7 @@ class FormPublishHistoryServiceTest {
         assertTrue(version.getIsLatest());
         assertNotNull(version.getPublishedAt());
         verify(versionRepository).save(version);
+        verify(mutationLocks).lockProjectForVersion(version.getId());
     }
 
     @Test
@@ -42,6 +44,7 @@ class FormPublishHistoryServiceTest {
         FormVersion version = FormVersion.builder().id(UUID.randomUUID()).isPublished(true).isLatest(true).build();
         when(historyRepository.save(any(FormPublishHistory.class))).thenAnswer(inv -> inv.getArgument(0));
         service.recordArchive(version, actor, null);
+        verify(mutationLocks).lockProjectForVersion(version.getId());
         assertEquals(FormStatus.ARCHIVED, version.getStatus());
         assertFalse(version.getIsPublished());
         assertFalse(version.getIsLatest());

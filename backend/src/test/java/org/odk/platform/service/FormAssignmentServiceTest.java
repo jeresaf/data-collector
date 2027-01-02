@@ -22,6 +22,7 @@ class FormAssignmentServiceTest {
     @Mock AppUserRepository appUsers;
     @Mock ProjectRepository projects;
     @Mock XFormRepository forms;
+    @Mock ExplicitMappingMutationLockService mutationLocks;
     @InjectMocks FormAssignmentService service;
 
     @Test
@@ -37,6 +38,8 @@ class FormAssignmentServiceTest {
         when(assignments.findByAppUserIdAndProjectId(appUserId, projectId)).thenReturn(List.of());
         when(assignments.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
         var saved = service.assignFormsToAppUser(projectId, appUserId, List.of(formId), actor);
+        verify(mutationLocks).lockProject(projectId);
+        verify(mutationLocks).lockMobileActor(appUserId);
         assertEquals(1, saved.size());
         assertEquals("ACTIVE", saved.get(0).getStatus());
         assertSame(form, saved.get(0).getForm());
